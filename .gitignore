@@ -44,6 +44,8 @@ Desktop.ini
 *~
 
 # Data files (large files)
+/data/
+/outputs/
 *.feather
 *.parquet
 *.h5

@@ -9,6 +9,7 @@ from flask_cors import CORS
 import sys
 import warnings
 import datetime
+from pathlib import Path
 warnings.filterwarnings('ignore')
 
 # Add project root directory to path
@@ -426,6 +427,14 @@ def predict():
         if len(df) < lookback:
             return jsonify({'error': f'Insufficient data length, need at least {lookback} rows'}), 400
         
+        start_date = data.get('start_date')
+        if start_date:
+            # The browser's time slider sends UTC times.
+            start_dt = pd.to_datetime(start_date, utc=True)
+            if df['timestamps'].dt.tz is None:
+                start_dt = start_dt.tz_localize(None)
+            time_range_df = df[df['timestamps'] >= start_dt]
+
         # Perform prediction
         if MODEL_AVAILABLE and predictor is not None:
             try:
@@ -435,17 +444,7 @@ def predict():
                 if 'volume' in df.columns:
                     required_cols.append('volume')
                 
-                # Process time period selection
-                start_date = data.get('start_date')
-                
                 if start_date:
-                    # Custom time period - fix logic: use data within selected window
-                    start_dt = pd.to_datetime(start_date)
-                    
-                    # Find data after start time
-                    mask = df['timestamps'] >= start_dt
-                    time_range_df = df[mask]
-                    
                     # Ensure sufficient data: lookback + pred_len
                     if len(time_range_df) < lookback + pred_len:
                         return jsonify({'error': f'Insufficient data from start time {start_dt.strftime("%Y-%m-%d %H:%M")}, need at least {lookback + pred_len} data points, currently only {len(time_range_df)} available'}), 400
@@ -496,15 +495,6 @@ def predict():
         actual_df = None
         
         if start_date:  # Custom time period
-            # Fix logic: use data within selected window
-            # Prediction uses first 400 data points within selected window
-            # Actual data should be last 120 data points within selected window
-            start_dt = pd.to_datetime(start_date)
-            
-            # Find data starting from start_date
-            mask = df['timestamps'] >= start_dt
-            time_range_df = df[mask]
-            
             if len(time_range_df) >= lookback + pred_len:
                 # Get last 120 data points within selected window as actual values
                 actual_df = time_range_df.iloc[lookback:lookback+pred_len]
@@ -538,9 +528,7 @@ def predict():
         # Create chart - pass historical data start position
         if start_date:
             # Custom time period: find starting position of historical data in original df
-            start_dt = pd.to_datetime(start_date)
-            mask = df['timestamps'] >= start_dt
-            historical_start_idx = df[mask].index[0] if len(df[mask]) > 0 else 0
+            historical_start_idx = df.index.get_loc(time_range_df.index[0])
         else:
             # Latest data: start from beginning
             historical_start_idx = 0
@@ -550,11 +538,6 @@ def predict():
         # Prepare prediction result data - fix timestamp calculation logic
         if 'timestamps' in df.columns:
             if start_date:
-                # Custom time period: use selected window data to calculate timestamps
-                start_dt = pd.to_datetime(start_date)
-                mask = df['timestamps'] >= start_dt
-                time_range_df = df[mask]
-                
                 if len(time_range_df) >= lookback:
                     # Calculate prediction timestamps starting from last time point of selected window
                     last_timestamp = time_range_df['timestamps'].iloc[lookback-1]
@@ -641,9 +624,15 @@ def load_model():
         
         model_config = AVAILABLE_MODELS[model_key]
         
-        # Load tokenizer and model
-        tokenizer = KronosTokenizer.from_pretrained(model_config['tokenizer_id'])
-        model = Kronos.from_pretrained(model_config['model_id'])
+        weights_dir = Path(__file__).resolve().parents[1] / 'downloads' / 'pretrained'
+        tokenizer_dir = weights_dir / model_config['tokenizer_id'].rsplit('/', 1)[-1]
+        model_dir = weights_dir / model_config['model_id'].rsplit('/', 1)[-1]
+        tokenizer = KronosTokenizer.from_pretrained(
+            str(tokenizer_dir) if tokenizer_dir.is_dir() else model_config['tokenizer_id']
+        )
+        model = Kronos.from_pretrained(
+            str(model_dir) if model_dir.is_dir() else model_config['model_id']
+        )
         
         # Create predictor
         predictor = KronosPredictor(model, tokenizer, device=device, max_context=model_config['context_length'])
