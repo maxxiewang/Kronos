@@ -11,6 +11,7 @@ COPY scripts/*.py scripts/
 COPY nas/*.py nas/
 COPY nas/seed.json nas/seed.json
 COPY nas/templates/ nas/templates/
+COPY nas/static/ nas/static/
 LABEL org.opencontainers.image.source="https://github.com/maxxiewang/Kronos" \
       org.opencontainers.image.description="Kronos CPU inference and paper-trading status dashboard"
 CMD ["python", "-m", "nas.worker"]

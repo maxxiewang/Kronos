@@ -79,6 +79,10 @@ def main():
         dashboard.DB_PATH=path
         client=dashboard.app.test_client()
         assert client.get("/").status_code==200 and client.get("/health").status_code==200
+        page=client.get("/status")
+        assert page.status_code==200 and b'/static/favicon.png' in page.data
+        favicon=client.get("/static/favicon.png")
+        assert favicon.status_code==200 and favicon.mimetype=="image/png"
         payload=client.get("/api/status").get_json()
         assert payload["stats"][0]["entries"]==1 and payload["stats"][0]["settled"]==1
         assert abs(payload["stats"][0]["pnl"]-.3)<1e-9

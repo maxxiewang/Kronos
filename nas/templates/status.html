@@ -1,11 +1,100 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kronos · 模拟推理</title>
+<link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='favicon.png') }}">
+<script>
+const themeKey = "kronos-dashboard-theme";
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+let selectedTheme = null;
+try {
+    const saved = localStorage.getItem(themeKey);
+    if (saved === "light" || saved === "dark") selectedTheme = saved;
+} catch (error) {
+    // The theme still works when browser storage is unavailable.
+}
+function applyTheme() {
+    const theme = selectedTheme || (systemTheme.matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    const button = document.getElementById("theme-toggle");
+    if (button) {
+        button.querySelector(".theme-icon").textContent = theme === "dark" ? "☀" : "☾";
+        button.querySelector(".theme-label").textContent = theme === "dark" ? "白天模式" : "夜间模式";
+    }
+}
+applyTheme();
+document.addEventListener("DOMContentLoaded", () => {
+    applyTheme();
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+        selectedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        try { localStorage.setItem(themeKey, selectedTheme); } catch (error) {}
+        applyTheme();
+    });
+    systemTheme.addEventListener("change", applyTheme);
+});
+</script>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#10151d;color:#e7edf3;font:14px system-ui,-apple-system,sans-serif}main{max-width:1500px;margin:auto;padding:24px}h1{font-size:25px;margin:0 0 8px}h2{font-size:16px;font-weight:600;margin:24px 0 12px}.muted{color:#98a7b8}.accent{color:#49d3bd}.bad{color:#ff8989}.panel{background:#18212c;border:1px solid #293746;border-radius:12px;padding:16px}.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.metric{font-size:24px;font-weight:650;margin-top:7px}.table{overflow-x:auto}.table table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}th,td{padding:10px;border-bottom:1px solid #293746}th{color:#9dadbd;font-weight:500}td.wrap{white-space:normal;min-width:180px}.positive{color:#71dfa9}.negative{color:#ff9898}small{color:#a6b4c3}select{color:#e7edf3;background:#18212c;border:1px solid #40546c;border-radius:6px;padding:7px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}@media(max-width:600px){main{padding:12px}.metric{font-size:20px}}
+:root {
+    color-scheme: dark;
+    --background: #10151d;
+    --surface: #18212c;
+    --text: #e7edf3;
+    --muted: #98a7b8;
+    --table-heading: #9dadbd;
+    --secondary-text: #a6b4c3;
+    --border: #293746;
+    --control-border: #40546c;
+    --control-hover: #243346;
+    --accent: #49d3bd;
+    --bad: #ff8989;
+    --positive: #71dfa9;
+    --negative: #ff9898;
+}
+:root[data-theme="light"] {
+    color-scheme: light;
+    --background: #f3f6fa;
+    --surface: #ffffff;
+    --text: #1c2938;
+    --muted: #536478;
+    --table-heading: #46586d;
+    --secondary-text: #536478;
+    --border: #dce3eb;
+    --control-border: #8493a5;
+    --control-hover: #eaf0f6;
+    --accent: #08766a;
+    --bad: #b42334;
+    --positive: #147343;
+    --negative: #b42334;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--background);color:var(--text);font:14px system-ui,-apple-system,sans-serif}
+main{max-width:1500px;margin:auto;padding:24px}
+h1{font-size:25px;margin:0 0 8px}
+h2{font-size:16px;font-weight:600;margin:24px 0 12px}
+.muted{color:var(--muted)}
+.accent{color:var(--accent)}
+.bad{color:var(--bad)}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.metric{font-size:24px;font-weight:650;margin-top:7px}
+.table{overflow-x:auto}
+.table table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+th,td{padding:10px;border-bottom:1px solid var(--border)}
+th{color:var(--table-heading);font-weight:500}
+td.wrap{white-space:normal;min-width:180px}
+.positive{color:var(--positive)}
+.negative{color:var(--negative)}
+small{color:var(--secondary-text)}
+select,.theme-toggle{color:var(--text);background:var(--surface);border:1px solid var(--control-border);border-radius:6px;padding:7px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.header-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.theme-toggle{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;font:inherit;cursor:pointer;white-space:nowrap}
+.theme-toggle:hover{background:var(--control-hover)}
+.theme-toggle:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.theme-icon{font-size:18px;line-height:1}
+@media(max-width:600px){main{padding:12px}.metric{font-size:20px}}
 </style></head>
 <body><main>
-<header><div><h1>Kronos · 4 小时模拟推理</h1><div class="muted">Binance 永续 → 三模型 → Polymarket 官方结算</div></div><div id="updated" class="muted"></div></header>
+<header><div><h1>Kronos · 4 小时模拟推理</h1><div class="muted">Binance 永续 → 三模型 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
 <section class="summary" style="margin-top:20px">
 <div class="panel"><small>后台状态</small><div class="metric" id="worker">连接中</div><div class="muted" id="heartbeat"></div></div>
 <div class="panel"><small>已入场 / 结算</small><div class="metric" id="entries">—</div></div>

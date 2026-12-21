@@ -10,3 +10,5 @@
 !nas/requirements.txt
 !nas/templates/
 !nas/templates/*.html
+!nas/static/
+!nas/static/favicon.png
