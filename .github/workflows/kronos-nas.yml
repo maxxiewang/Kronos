@@ -23,20 +23,75 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Build Linux amd64 CPU image
-        run: docker build --platform linux/amd64 --file nas/Dockerfile --tag kronos-nas .
-      - name: Smoke test and validate Compose
-        run: |
-          docker compose -f nas/compose.yaml config --quiet
-          docker run --rm kronos-nas python -m nas.smoke
-      - name: Publish to GHCR
-        if: github.ref == 'refs/heads/master'
+      - name: Resolve versioned CPU dependency image
+        id: runtime
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BOOTSTRAP_KEY: "434af1d85b7cf21822d7eea4e9cc78e8517d4f49cd76f886bb4faefdd3e52996"
+          BOOTSTRAP_DIGEST: "sha256:64b74f63dd4e2cc622d5b77530138cafcb62850eab68982c9d462202376b772d"
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          key="$(python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(bytes([0]).join(Path(p).read_bytes() for p in ("nas/Dockerfile.runtime","nas/requirements.txt"))).hexdigest())')"
+          runtime="$image:runtime-${key:0:16}"
+          if docker pull --platform linux/amd64 "$runtime"; then
+            echo "Reusing existing dependency image $runtime"
+          else
+            if [ "$key" = "$BOOTSTRAP_KEY" ]; then
+              # The already published image has the exact same dependency recipe.
+              # Retag its existing layers so a NAS that pulled it can reuse them.
+              docker pull --platform linux/amd64 "$image@$BOOTSTRAP_DIGEST"
+              docker tag "$image@$BOOTSTRAP_DIGEST" "$runtime"
+            else
+              docker build --platform linux/amd64 --file nas/Dockerfile.runtime --tag "$runtime" .
+            fi
+            if [ "$GITHUB_REF" = "refs/heads/master" ]; then
+              docker push "$runtime"
+            fi
+          fi
+          docker run --rm "$runtime" cat /tmp/kronos-requirements.txt | cmp - nas/requirements.txt
+          echo "image=$runtime" >> "$GITHUB_OUTPUT"
+      - name: Build Linux amd64 CPU image
+        env:
+          RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
+        run: docker build --platform linux/amd64 --build-arg "RUNTIME_IMAGE=$RUNTIME_IMAGE" --file nas/Dockerfile --tag kronos-nas .
+      - name: Smoke test and validate Compose
+        env:
+          RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
+        run: |
+          docker compose -f nas/compose.yaml config --quiet
+          docker run --rm kronos-nas python -m nas.smoke
+          python3 - <<'PY'
+          import json, os, subprocess
+          def layers(image):
+              return json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]["RootFS"]["Layers"]
+          base = layers(os.environ["RUNTIME_IMAGE"])
+          app = layers("kronos-nas")
+          assert app[:len(base)] == base, "Dependency image layers changed"
+          print(f"Preserved all {len(base)} runtime layers; added {len(app)-len(base)} application layers.")
+          PY
+      - name: Publish to GHCR
+        if: github.ref == 'refs/heads/master'
+        env:
+          RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker tag kronos-nas "$image:latest"
           docker tag kronos-nas "$image:sha-${GITHUB_SHA:0:12}"
           docker push "$image:sha-${GITHUB_SHA:0:12}"
           docker push "$image:latest"
+          python3 - <<'PY'
+          import json, os, subprocess
+          def layers(tag):
+              manifest = json.loads(subprocess.check_output(["docker", "manifest", "inspect", tag]))
+              if "manifests" in manifest:
+                  item = next(m for m in manifest["manifests"] if m["platform"]["architecture"] == "amd64")
+                  repository = tag.rsplit(":", 1)[0]
+                  manifest = json.loads(subprocess.check_output(["docker", "manifest", "inspect", repository+"@"+item["digest"]]))
+              return manifest["layers"]
+          base = layers(os.environ["RUNTIME_IMAGE"])
+          app = layers("ghcr.io/"+os.environ["GITHUB_REPOSITORY"].lower()+":latest")
+          assert [layer["digest"] for layer in app[:len(base)]] == [layer["digest"] for layer in base], "Published dependency layer digests differ"
+          print(f"Verified reuse of {sum(layer['size'] for layer in base)/1024**2:.1f} MiB of compressed runtime layers.")
+          print(f"New compressed application layers: {sum(layer['size'] for layer in app[len(base):])/1024**2:.3f} MiB.")
+          PY

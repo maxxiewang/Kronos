@@ -37,6 +37,8 @@ docker compose logs -f kronos-worker
 
 默认使用 CPU 4 线程。可以在 Compose 的环境变量中调整 `KRONOS_ASSETS` 和 `OMP_NUM_THREADS`。需要换端口时修改 `KRONOS_PORT`。更新镜像后重新执行 pull 和 up。需要停服务时执行 `docker compose down`。保留 `state/` 可保留历史、门槛和模拟结果。
 
+GitHub Actions 按 `nas/Dockerfile.runtime` 和 `nas/requirements.txt` 的内容为 Python/PyTorch 依赖镜像生成固定版本标签。业务代码镜像在该版本上追加应用层，NAS 更新时复用已下载的依赖层。初始依赖版本直接沿用已发布的镜像层。只有依赖版本或 Python 基础镜像变化时才构建新的依赖镜像。
+
 ## 运行规则
 
 - 实时数据来自 Binance 永续公开 K 线、Polymarket Gamma 场次、CLOB 公开盘口和 Data API v2 成交。

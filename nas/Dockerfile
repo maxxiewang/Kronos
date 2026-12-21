@@ -1,10 +1,9 @@
-FROM python:3.11-slim
+ARG RUNTIME_IMAGE=ghcr.io/maxxiewang/kronos@sha256:64b74f63dd4e2cc622d5b77530138cafcb62850eab68982c9d462202376b772d
+FROM ${RUNTIME_IMAGE}
 
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1
 WORKDIR /app
-COPY nas/requirements.txt /tmp/kronos-requirements.txt
-RUN pip install --no-cache-dir 'torch==2.8.0' --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir -r /tmp/kronos-requirements.txt
+# The initial runtime is the previously published image. Clear only its bundled source.
+RUN rm -rf /app/model /app/scripts /app/nas /app/LICENSE
 COPY LICENSE .
 COPY model/*.py model/
 COPY scripts/*.py scripts/
