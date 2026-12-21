@@ -1,0 +1,12 @@
+**
+!LICENSE
+!model/
+!model/*.py
+!scripts/
+!scripts/*.py
+!nas/
+!nas/*.py
+!nas/seed.json
+!nas/requirements.txt
+!nas/templates/
+!nas/templates/*.html

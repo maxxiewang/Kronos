@@ -1,0 +1,42 @@
+name: Build and publish Kronos NAS
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/kronos-nas.yml"
+      - ".dockerignore"
+      - "model/**"
+      - "scripts/**"
+      - "nas/**"
+  workflow_dispatch:
+
+concurrency:
+  group: kronos-nas
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux amd64 CPU image
+        run: docker build --platform linux/amd64 --file nas/Dockerfile --tag kronos-nas .
+      - name: Smoke test and validate Compose
+        run: |
+          docker compose -f nas/compose.yaml config --quiet
+          docker run --rm kronos-nas python -m nas.smoke
+      - name: Publish to GHCR
+        if: github.ref == 'refs/heads/master'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag kronos-nas "$image:latest"
+          docker tag kronos-nas "$image:sha-${GITHUB_SHA:0:12}"
+          docker push "$image:sha-${GITHUB_SHA:0:12}"
+          docker push "$image:latest"
