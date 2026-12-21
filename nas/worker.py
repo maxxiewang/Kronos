@@ -215,7 +215,7 @@ def epoch_or_int(value):
 
 def main():
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
-    assets=tuple(dict.fromkeys(item.strip().upper() for item in os.getenv("KRONOS_ASSETS",",".join(ASSETS)).split(",") if item.strip()))
+    assets=tuple(dict.fromkeys(item.strip().upper() for item in os.getenv("KRONOS_ASSETS","BTC,HYPE").split(",") if item.strip()))
     if not assets or not set(assets)<=set(ASSETS):
         raise ValueError("KRONOS_ASSETS must contain supported symbols")
     seeds=json.loads(SEED.read_text())["assets"]
