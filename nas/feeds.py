@@ -6,6 +6,7 @@ import requests
 
 GAMMA="https://gamma-api.polymarket.com"
 BINANCE="https://fapi.binance.com"
+BINANCE_FALLBACK="https://www.binance.com"
 CLOB="https://clob.polymarket.com"
 DATA="https://data-api.polymarket.com/v2"
 SERIES=dict(BTC=10331,ETH=10332,SOL=10333,DOGE=11331,XRP=10327,BNB=11332,HYPE=11333)
@@ -19,6 +20,7 @@ class Feeds:
     def __init__(self):
         self.session=requests.Session()
         self.session.headers.update({"User-Agent":"Kronos-NAS/1.0","Accept":"application/json"})
+        self.binance_host=BINANCE
 
     def get(self,url,params=None):
         response=self.session.get(url,params=params,timeout=(5,12))
@@ -85,7 +87,22 @@ class Feeds:
         if end%step:
             raise ValueError(f"Unaligned Binance {interval} request")
         params=dict(symbol=asset+"USDT",interval=interval,limit=count,endTime=end*1000-1)
-        rows=self.get(f"{BINANCE}/fapi/v1/klines",params)
+        errors=[]
+        # Both hosts serve the same Binance USD-M futures kline endpoint.
+        # Remember the working host to avoid repeated TLS timeouts against the proxy.
+        for host in dict.fromkeys((self.binance_host,BINANCE,BINANCE_FALLBACK)):
+            try:
+                rows=self.get(f"{host}/fapi/v1/klines",params)
+                frame=self.closed_candles(rows,asset,interval,end,count,step)
+            except (requests.RequestException,ValueError,TypeError,KeyError,IndexError) as error:
+                errors.append(f"{host}: {error}")
+                continue
+            self.binance_host=host
+            return frame
+        raise RuntimeError("Binance kline request failed: "+" | ".join(errors))
+
+    @staticmethod
+    def closed_candles(rows,asset,interval,end,count,step):
         frame=pd.DataFrame([dict(timestamps=int(row[0])//1000,open=float(row[1]),high=float(row[2]),
              low=float(row[3]),close=float(row[4]),volume=float(row[5]),amount=float(row[7]),
              available_at_utc=(int(row[6])+1)//1000) for row in rows])

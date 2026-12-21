@@ -2,8 +2,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+import requests
 
 from nas import dashboard
+from nas.feeds import Feeds,BINANCE,BINANCE_FALLBACK
 from nas.storage import Store
 from nas.worker import Worker
 
@@ -41,6 +43,17 @@ class TestModels:
     def calibrate(self, feeds, asset, start):
         return dict(votes=24,q20=.1,calibration_entries=120,calibration_hits=65,wilson_lower=.45)
 
+def test_binance_fallback():
+    feeds=Feeds()
+    end=BASE
+    row=[(end-3600)*1000,"10","11","9","10","1",end*1000-1,"10"]
+    with patch.object(feeds,"get",side_effect=[requests.exceptions.SSLError("TLS connection closed"),[row],[row]]) as get:
+        assert len(feeds.candles("BTC","1h",end,1))==1
+        assert feeds.binance_host==BINANCE_FALLBACK
+        assert len(feeds.candles("HYPE","1h",end,1))==1
+        assert [call.args[0] for call in get.call_args_list]==[
+            BINANCE+"/fapi/v1/klines",BINANCE_FALLBACK+"/fapi/v1/klines",BINANCE_FALLBACK+"/fapi/v1/klines"]
+
 
 def tick(worker,now):
     with patch("nas.worker.time.time",return_value=now):
@@ -48,6 +61,7 @@ def tick(worker,now):
 
 
 def main():
+    test_binance_fallback()
     directory=Path("outputs/nas-smoke")
     directory.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=directory) as temporary:
@@ -89,6 +103,19 @@ def main():
         with patch("nas.worker.time.time",return_value=BASE+30*86400):
             gate=worker.gate_for("BTC",BASE+30*86400)
         assert gate["start"]==BASE+30*86400 and gate["votes"]==24
+        store.connection.close()
+    with TemporaryDirectory(dir=directory) as temporary:
+        store=Store(Path(temporary)/"error.sqlite3")
+        worker=Worker(("BTC",),store,TestFeeds(),TestModels(),seeds)
+        with patch.object(worker.models,"opening",side_effect=RuntimeError("test TLS error")):
+            tick(worker,MARKET["start"]+10)
+        failed=store.round(MARKET["slug"])
+        assert failed["state"]=="pending" and failed["opening_attempts"]==1
+        assert failed["opening_last_error"]=="test TLS error"
+        tick(worker,MARKET["start"]+301)
+        missed=store.round(MARKET["slug"])
+        assert missed["state"]=="skipped" and missed["reason"]=="opening_failed"
+        assert missed["opening_last_error"]=="test TLS error"
         store.connection.close()
     print("NAS smoke test passed: dashboard, persistence, paper entry, checkpoint exit, settlement and rolling gate.")
 

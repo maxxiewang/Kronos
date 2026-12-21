@@ -40,6 +40,7 @@ docker compose logs -f kronos-worker
 ## 运行规则
 
 - 实时数据来自 Binance 永续公开 K 线、Polymarket Gamma 场次、CLOB 公开盘口和 Data API v2 成交。
+- Binance 主接口为 `fapi.binance.com`，发生连接或数据错误时使用提供同一 USD-M K 线的 `www.binance.com/fapi/v1/klines`。Mihomo 需能访问两个域名。开盘失败时保留具体错误与重试次数。
 - 开盘根据实际市场起止时间对齐最近 240 根已收盘 4h K 线。Mini、Small、Base 各保存 30 条原始预测路径，采用各币种 WFO 门槛进行三模型同向、票数和 Q20 筛选。
 - 每次决策的原始路径、模型票数和原因都保存到 SQLite。固定 50¢ 每场模拟买入 1 份，记录当时可用的盘口 bid/ask。默认开盘等待上限五分钟。
 - 已入场场次一小时后，用最近 240 根 1h K 线和 Mini、Small 各 30 条剩余三小时预测计算重估特征。第 61–65 分钟的第一个已完成且有成交的分钟收盘价作为参考。若可用滚动样本不少于 48，估计价值比参考价格低至少 2¢ 时模拟退出。样本不足、无成交或错过窗口时保持持仓至官方结算。

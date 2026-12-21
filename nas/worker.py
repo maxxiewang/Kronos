@@ -53,7 +53,8 @@ class Worker:
                 return
             self.current[asset]=market
             if self.store.round(market["slug"]) is None:
-                self.store.save_round({**market,"state":"pending","done":False,"entered":False})
+                self.store.save_round({**market,"state":"pending","done":False,"entered":False,
+                                       "first_seen_at":int(time.time())})
             self.status(asset,"market_found",slug=market["slug"],next_open=market["end"],gate=self.store.gate(asset))
         except Exception as error:
             LOG.warning("%s market discovery: %s",asset,error)
@@ -76,9 +77,14 @@ class Worker:
     def opening(self,round_,now):
         asset=round_["asset"]
         if now>round_["start"]+OPEN_GRACE:
-            round_.update(state="skipped",reason="opening_window_missed")
+            reason="opening_failed" if round_.get("opening_last_error") else "opening_window_missed"
+            round_.update(state="skipped",reason=reason)
             self.store.save_round(round_)
+            LOG.warning("%s %s opening skipped: %s (attempts=%s, error=%s)",asset,round_["slug"],
+                        reason,round_.get("opening_attempts",0),round_.get("opening_last_error",""))
             return
+        round_.setdefault("opening_started_at",now)
+        round_["opening_attempts"]=round_.get("opening_attempts",0)+1
         gate=self.gate_for(asset,round_["start"])
         self.heartbeat("predicting",asset=asset)
         self.status(asset,"predicting",slug=round_["slug"],gate=gate)
@@ -98,6 +104,7 @@ class Worker:
             reason="opening_window_missed"
         round_.update(signal,gate=gate,entered=bool(passed),reason=reason,
                       signal_at=int(time.time()),state="entered" if passed else "skipped")
+        round_["opening_delay_seconds"]=round_["signal_at"]-round_["start"]
         if passed:
             round_["entry_price"]=.5
             try:
@@ -204,6 +211,10 @@ class Worker:
                 self.process(round_,int(time.time()))
             except Exception as error:
                 LOG.warning("%s %s: %s",round_["asset"],round_["slug"],error)
+                if round_["state"]=="pending":
+                    round_["opening_last_error"]=str(error)
+                    round_["opening_last_error_at"]=int(time.time())
+                    self.store.save_round(round_)
                 self.status(round_["asset"],"data_error",slug=round_["slug"],error=str(error),
                             gate=self.store.gate(round_["asset"]))
         self.heartbeat()

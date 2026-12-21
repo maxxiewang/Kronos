@@ -109,7 +109,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 </main><script>
 const $=id=>document.getElementById(id);
 const phases={running:"运行中",loading_models:"加载模型",model_error:"模型错误",waiting_worker:"等待后台",database_error:"数据库错误",calibrating:"WFO 校准",predicting:"正在推理",checking_market:"查询盘口",market_found:"已找到场次",waiting_market:"等待盘口",pending:"待推理",entered:"模拟持仓",early_exit:"已提前卖出",skipped:"已跳过",reestimating:"重新预测",settled:"已结算",skipped_settled:"跳过（已结束）",data_error:"接口异常"};
-const reason={opening_window_missed:"错过开盘窗口",models_disagree:"三模型方向不一致",votes_below_threshold:"票数不足",q20_below_threshold:"幅度不足",passed:"通过筛选",sold:"提前退出",hold:"继续持有",insufficient_calibration:"退出校准样本不足",no_checkpoint_trade:"检查窗口无成交",checkpoint_window_missed:"错过重估窗口"};
+const reason={opening_window_missed:"错过开盘窗口",opening_failed:"开盘推理失败",models_disagree:"三模型方向不一致",votes_below_threshold:"票数不足",q20_below_threshold:"幅度不足",passed:"通过筛选",sold:"提前退出",hold:"继续持有",insufficient_calibration:"退出校准样本不足",no_checkpoint_trade:"检查窗口无成交",checkpoint_window_missed:"错过重估窗口"};
 const direction=x=>x==="Up"?"涨":x==="Down"?"跌":"—";
 const fmt=(x,d=2)=>x==null?"—":Number(x).toFixed(d);
 const money=x=>x==null?"—":(x>0?"+":"")+"$"+Number(x).toFixed(2);
@@ -129,7 +129,8 @@ function draw(data){cached=data;const worker=data.worker||{};const stale=(worker
  const assets=worker.assets||Object.keys(data.assets);const select=$("filter");for(const a of assets)if(![...select.options].some(o=>o.value===a)){const option=document.createElement("option");option.value=a;option.textContent=a;select.append(option)}
  empty($("current"));for(const a of assets){const status=data.assets[a]||{};const r=data.rounds.find(r=>r.asset===a&&r.start<=data.now&&r.end>data.now);const g=data.gates[a]||{};
  const checkpoint=r?.checkpoint;const estimate=checkpoint?fmt(checkpoint.raw_probability*100,1)+"%"+(r.calibrated_probability!=null?" / "+fmt(r.calibrated_probability*100,1)+"%":""):"—";
- row($("current"),[a,phases[status.phase]||status.phase||"等待",when(r?.start),...["mini","small","base"].map(n=>model(r,n)),r?fmt(r.votes,0)+" / "+fmt(r.q20,3):"—",g.votes==null?"—":g.votes+" / "+(g.q20==null?"不限":fmt(g.q20,2)),estimate,status.error||reason[r?.checkpoint_reason]||reason[r?.reason]||"—",when(status.next_open||r?.end)])}
+ const openingError=r?.reason==="opening_failed"?r.opening_last_error:null;
+ row($("current"),[a,phases[status.phase]||status.phase||"等待",when(r?.start),...["mini","small","base"].map(n=>model(r,n)),r?fmt(r.votes,0)+" / "+fmt(r.q20,3):"—",g.votes==null?"—":g.votes+" / "+(g.q20==null?"不限":fmt(g.q20,2)),estimate,status.error||openingError||reason[r?.checkpoint_reason]||reason[r?.reason]||"—",when(status.next_open||r?.end)])}
  empty($("history"));for(const r of data.rounds.filter(r=>!select.value||r.asset===select.value))row($("history"),[r.asset,when(r.start),direction(r.direction),fmt(r.votes,0)+" / "+fmt(r.q20,3),direction(r.winner),fmt(r.checkpoint_reference?.price),fmt(r.calibrated_probability),reason[r.checkpoint_reason]||reason[r.reason]||phases[r.state],money(r.pnl)]);
  empty($("stats"));for(const s of data.stats)row($("stats"),[s.asset,s.rounds,s.entries,s.settled,s.exits,s.settled?fmt(100*s.hits/s.settled,2)+"%":"—",money(s.pnl),money(s.hold_pnl)]);
 }
