@@ -1,4 +1,4 @@
-ARG RUNTIME_IMAGE=ghcr.io/maxxiewang/kronos@sha256:64b74f63dd4e2cc622d5b77530138cafcb62850eab68982c9d462202376b772d
+ARG RUNTIME_IMAGE=ghcr.io/maxxiewang/kronos@sha256:b717739b8e4ff17cc8bb7cc58e823f4454c093e6e29aefa9810461af4fb638df
 FROM ${RUNTIME_IMAGE}
 
 WORKDIR /app

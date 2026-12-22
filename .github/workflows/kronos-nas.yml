@@ -28,7 +28,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BOOTSTRAP_KEY: "434af1d85b7cf21822d7eea4e9cc78e8517d4f49cd76f886bb4faefdd3e52996"
-          BOOTSTRAP_DIGEST: "sha256:64b74f63dd4e2cc622d5b77530138cafcb62850eab68982c9d462202376b772d"
+          BOOTSTRAP_DIGEST: "sha256:b717739b8e4ff17cc8bb7cc58e823f4454c093e6e29aefa9810461af4fb638df"
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -39,7 +39,10 @@ jobs:
             # Never reinstall or republish the dependency layer for application changes.
             runtime="$image@$BOOTSTRAP_DIGEST"
             docker pull --platform linux/amd64 "$runtime"
+            torch_record=$(docker run --rm "$runtime" python -c 'import importlib.metadata as m, datetime as d; p=m.distribution("torch")._path/"RECORD"; print(d.datetime.fromtimestamp(int(p.stat().st_mtime),d.timezone.utc).isoformat())')
+            test "$torch_record" = '2026-12-21T02:24:59+00:00'
             echo "Reusing locked dependency image $runtime"
+            echo "Verified cached NAS torch installation time: $torch_record"
           else
             runtime="$image:runtime-${key:0:16}"
             if ! docker pull --platform linux/amd64 "$runtime"; then
