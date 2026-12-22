@@ -36,6 +36,7 @@ jobs:
           runtime="$image:runtime-${key:0:16}"
           if docker pull --platform linux/amd64 "$runtime"; then
             echo "Reusing existing dependency image $runtime"
+            echo "created=false" >> "$GITHUB_OUTPUT"
           else
             if [ "$key" = "$BOOTSTRAP_KEY" ]; then
               # The already published image has the exact same dependency recipe.
@@ -48,9 +49,32 @@ jobs:
             if [ "$GITHUB_REF" = "refs/heads/master" ]; then
               docker push "$runtime"
             fi
+            echo "created=true" >> "$GITHUB_OUTPUT"
           fi
           docker run --rm "$runtime" cat /tmp/kronos-requirements.txt | cmp - nas/requirements.txt
           echo "image=$runtime" >> "$GITHUB_OUTPUT"
+      - name: Package independent NAS application
+        env:
+          RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
+        run: |
+          set -euo pipefail
+          python3 scripts/package_nas_app.py --revision "${GITHUB_SHA:0:12}" --runtime-image "$RUNTIME_IMAGE"
+          package="outputs/nas-deploy/kronos-local-app-${GITHUB_SHA:0:12}.zip"
+          unpacked="$RUNNER_TEMP/kronos-local-app"
+          python3 -m zipfile -e "$package" "$unpacked"
+          docker compose -f "$unpacked/compose-local-app.yaml" config --quiet
+          docker compose -f "$unpacked/compose-fixed-runtime.yaml" config --quiet
+          mkdir -p "$unpacked/test-output" "$unpacked/kronos-app/outputs"
+          docker run --rm --pull never --network none -w /app \
+            -v "$unpacked/kronos-app:/app:ro" -v "$unpacked/test-output:/app/outputs" \
+            "$RUNTIME_IMAGE" python -m nas.smoke
+      - name: Publish small offline application package
+        uses: actions/upload-artifact@v4
+        with:
+          name: kronos-nas-app
+          path: outputs/nas-deploy/kronos-local-app-*.zip
+          if-no-files-found: error
+          retention-days: 90
       - name: Build Linux amd64 CPU image
         env:
           RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
@@ -70,8 +94,8 @@ jobs:
           assert app[:len(base)] == base, "Dependency image layers changed"
           print(f"Preserved all {len(base)} runtime layers; added {len(app)-len(base)} application layers.")
           PY
-      - name: Publish to GHCR
-        if: github.ref == 'refs/heads/master'
+      - name: Publish full image to GHCR when runtime changes or requested manually
+        if: github.ref == 'refs/heads/master' && (steps.runtime.outputs.created == 'true' || github.event_name == 'workflow_dispatch')
         env:
           RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
         run: |

@@ -1,0 +1,64 @@
+services:
+  kronos-worker:
+    image: ${KRONOS_RUNTIME_IMAGE:-ghcr.io/maxxiewang/kronos:latest}
+    platform: linux/amd64
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "nas.worker"]
+    environment:
+      HTTP_PROXY: "http://mihomo:7890"
+      HTTPS_PROXY: "http://mihomo:7890"
+      NO_PROXY: "localhost,127.0.0.1"
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "4"
+      KRONOS_OPEN_GRACE_SECONDS: "${KRONOS_OPEN_GRACE_SECONDS:-300}"
+      KRONOS_WEIGHTS: "/weights"
+      KRONOS_DB: "/state/kronos.sqlite3"
+    working_dir: /app
+    volumes:
+      - type: bind
+        source: ./state/kronos-app
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./pretrained
+        target: /weights
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./state:/state
+    networks:
+      - default
+      - mihomo
+
+  kronos-web:
+    image: ${KRONOS_RUNTIME_IMAGE:-ghcr.io/maxxiewang/kronos:latest}
+    platform: linux/amd64
+    pull_policy: never
+    restart: unless-stopped
+    command: ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "4", "nas.dashboard:app"]
+    ports:
+      - "${KRONOS_PORT:-3083}:8080"
+    environment:
+      KRONOS_DB: "/state/kronos.sqlite3"
+    working_dir: /app
+    volumes:
+      - type: bind
+        source: ./state/kronos-app
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./state:/state:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+
+networks:
+  mihomo:
+    external: true
+    name: hermes-network
