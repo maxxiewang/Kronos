@@ -30,51 +30,27 @@ jobs:
           BOOTSTRAP_KEY: "434af1d85b7cf21822d7eea4e9cc78e8517d4f49cd76f886bb4faefdd3e52996"
           BOOTSTRAP_DIGEST: "sha256:64b74f63dd4e2cc622d5b77530138cafcb62850eab68982c9d462202376b772d"
         run: |
+          set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           key="$(python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(bytes([0]).join(Path(p).read_bytes() for p in ("nas/Dockerfile.runtime","nas/requirements.txt"))).hexdigest())')"
-          runtime="$image:runtime-${key:0:16}"
-          if docker pull --platform linux/amd64 "$runtime"; then
-            echo "Reusing existing dependency image $runtime"
-            echo "created=false" >> "$GITHUB_OUTPUT"
+          if [ "$key" = "$BOOTSTRAP_KEY" ]; then
+            # This immutable image already contains the original dependency bytes.
+            # Never reinstall or republish the dependency layer for application changes.
+            runtime="$image@$BOOTSTRAP_DIGEST"
+            docker pull --platform linux/amd64 "$runtime"
+            echo "Reusing locked dependency image $runtime"
           else
-            if [ "$key" = "$BOOTSTRAP_KEY" ]; then
-              # The already published image has the exact same dependency recipe.
-              # Retag its existing layers so a NAS that pulled it can reuse them.
-              docker pull --platform linux/amd64 "$image@$BOOTSTRAP_DIGEST"
-              docker tag "$image@$BOOTSTRAP_DIGEST" "$runtime"
-            else
+            runtime="$image:runtime-${key:0:16}"
+            if ! docker pull --platform linux/amd64 "$runtime"; then
               docker build --platform linux/amd64 --file nas/Dockerfile.runtime --tag "$runtime" .
+              if [ "$GITHUB_REF" = "refs/heads/master" ]; then
+                docker push "$runtime"
+              fi
             fi
-            if [ "$GITHUB_REF" = "refs/heads/master" ]; then
-              docker push "$runtime"
-            fi
-            echo "created=true" >> "$GITHUB_OUTPUT"
           fi
           docker run --rm "$runtime" cat /tmp/kronos-requirements.txt | cmp - nas/requirements.txt
           echo "image=$runtime" >> "$GITHUB_OUTPUT"
-      - name: Package independent NAS application
-        env:
-          RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
-        run: |
-          set -euo pipefail
-          python3 scripts/package_nas_app.py --revision "${GITHUB_SHA:0:12}" --runtime-image "$RUNTIME_IMAGE"
-          package="outputs/nas-deploy/kronos-local-app-${GITHUB_SHA:0:12}.zip"
-          unpacked="$RUNNER_TEMP/kronos-local-app"
-          python3 -m zipfile -e "$package" "$unpacked"
-          docker compose -f "$unpacked/compose-local-app.yaml" config --quiet
-          docker compose -f "$unpacked/compose-fixed-runtime.yaml" config --quiet
-          mkdir -p "$unpacked/test-output" "$unpacked/kronos-app/outputs"
-          docker run --rm --pull never --network none -w /app \
-            -v "$unpacked/kronos-app:/app:ro" -v "$unpacked/test-output:/app/outputs" \
-            "$RUNTIME_IMAGE" python -m nas.smoke
-      - name: Publish small offline application package
-        uses: actions/upload-artifact@v4
-        with:
-          name: kronos-nas-app
-          path: outputs/nas-deploy/kronos-local-app-*.zip
-          if-no-files-found: error
-          retention-days: 90
       - name: Build Linux amd64 CPU image
         env:
           RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
@@ -94,28 +70,39 @@ jobs:
           assert app[:len(base)] == base, "Dependency image layers changed"
           print(f"Preserved all {len(base)} runtime layers; added {len(app)-len(base)} application layers.")
           PY
-      - name: Publish full image to GHCR when runtime changes or requested manually
-        if: github.ref == 'refs/heads/master' && (steps.runtime.outputs.created == 'true' || github.event_name == 'workflow_dispatch')
+      - name: Publish to GHCR
+        if: github.ref == 'refs/heads/master'
         env:
           RUNTIME_IMAGE: ${{ steps.runtime.outputs.image }}
         run: |
+          set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate="$image:sha-${GITHUB_SHA:0:12}"
           docker tag kronos-nas "$image:latest"
-          docker tag kronos-nas "$image:sha-${GITHUB_SHA:0:12}"
-          docker push "$image:sha-${GITHUB_SHA:0:12}"
-          docker push "$image:latest"
+          docker tag kronos-nas "$candidate"
+          docker push "$candidate"
+          export CANDIDATE_IMAGE="$candidate" LATEST_IMAGE="$image:latest"
           python3 - <<'PY'
           import json, os, subprocess
           def layers(tag):
               manifest = json.loads(subprocess.check_output(["docker", "manifest", "inspect", tag]))
               if "manifests" in manifest:
                   item = next(m for m in manifest["manifests"] if m["platform"]["architecture"] == "amd64")
-                  repository = tag.rsplit(":", 1)[0]
+                  repository = tag.split("@", 1)[0] if "@" in tag else tag.rsplit(":", 1)[0]
                   manifest = json.loads(subprocess.check_output(["docker", "manifest", "inspect", repository+"@"+item["digest"]]))
               return manifest["layers"]
           base = layers(os.environ["RUNTIME_IMAGE"])
-          app = layers("ghcr.io/"+os.environ["GITHUB_REPOSITORY"].lower()+":latest")
-          assert [layer["digest"] for layer in app[:len(base)]] == [layer["digest"] for layer in base], "Published dependency layer digests differ"
+          app = layers(os.environ["CANDIDATE_IMAGE"])
+          assert [layer["digest"] for layer in app[:len(base)]] == [layer["digest"] for layer in base], "Candidate dependency layer digests differ"
           print(f"Verified reuse of {sum(layer['size'] for layer in base)/1024**2:.1f} MiB of compressed runtime layers.")
           print(f"New compressed application layers: {sum(layer['size'] for layer in app[len(base):])/1024**2:.3f} MiB.")
+          try:
+              prior = {layer["digest"] for layer in layers(os.environ["LATEST_IMAGE"])}
+          except subprocess.CalledProcessError:
+              print("No previous latest manifest available for comparison.")
+          else:
+              missing = [layer for layer in app if layer["digest"] not in prior]
+              print(f"New layers versus previous latest: {len(missing)}, {sum(layer['size'] for layer in missing)/1024**2:.3f} MiB.")
           PY
+          # Move latest only after the immutable layer comparison passes.
+          docker push "$image:latest"

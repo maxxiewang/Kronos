@@ -24,18 +24,6 @@ Kronos/
 
 ## 启动和更新
 
-### 推荐：保留本地运行镜像，单独更新程序
-
-每次构建会单独生成约 100 KB 的 `kronos-local-app-*.zip`，在 GitHub Actions 对应构建的 `kronos-nas-app` artifact 中下载。已有 Kronos 镜像的 NAS 将程序包解压至项目的 `state/` 目录，使用包内的 `compose-local-app.yaml`。Worker 和 Web 分别把同一个 `state/kronos-app/` 目录只读挂载至 `/app`，并使用本地已有的 `ghcr.io/maxxiewang/kronos:latest` 镜像作为运行环境，`pull_policy: never`。
-
-新安装时可以先下载包内 `compose-fixed-runtime.yaml` 指定的固定版本 CPU 运行环境镜像，再采用该配置。固定运行环境由 Python 基础镜像及依赖清单的内容确定，对应 Docker 镜像标签只随依赖配方变化。
-
-后续更新只需停止两个容器、替换 `state/kronos-app/` 内的程序文件、启动已有容器。不要删除本地运行镜像。无需重新创建项目或拉取完整应用镜像。仅依赖环境升级或本地运行镜像被移除时才需重新下载安装运行环境。若绿联界面单独提供拉取或更新镜像的操作，请选择使用已有本地镜像。
-
-普通代码、页面或策略更新只发布独立程序包，并用固定运行环境完成容器测试。GHCR 的完整 `latest` 镜像标签在这类更新中保持固定，避免 NAS 将应用小改动识别为新镜像。只有构建新的依赖版本或手动运行完整镜像发布工作流时才更新 `latest`。
-
-### 常规完整应用镜像
-
 镜像由 [GitHub Actions](https://github.com/maxxiewang/Kronos/actions) 构建发布。按现有 NAS 的方式先拉取 GHCR 镜像，再启动 Compose。Docker 引擎的镜像拉取网络配置独立于运行容器内的代理变量。若 GHCR 要求登录，使用 NAS 上已有的 GHCR 认证。
 
 ```sh
@@ -57,7 +45,9 @@ docker compose ps
 
 Worker 和 Web 都使用新镜像，原 Compose 文件可以继续使用。旧版 `KRONOS_ASSETS` 环境变量无需专门清理，新 Worker 固定运行两条 BTC 策略。保留 `pretrained/` 与 `state/` 目录即可复用权重和 SQLite 历史记录。需要停服务时执行 `docker compose down`。
 
-GitHub Actions 按 `nas/Dockerfile.runtime` 和 `nas/requirements.txt` 的内容为 Python/PyTorch 依赖镜像生成固定版本标签。业务代码镜像在该版本上追加应用层，NAS 更新时复用已下载的依赖层。初始依赖版本直接沿用已发布的镜像层。只有依赖版本或 Python 基础镜像变化时才构建新的依赖镜像。
+标准 Compose 部署的应用文件来自镜像本身，`state` 目录仅用于运行状态和 SQLite。曾经采用本地程序挂载的部署在切换回 `nas/compose.yaml`、确认两个容器均已运行新版镜像后，即可移除 `state/kronos-app/`。
+
+GitHub Actions 根据 `nas/Dockerfile.runtime` 和 `nas/requirements.txt` 锁定 Python/PyTorch 依赖镜像。当前依赖版本直接使用不可变的原始镜像摘要，业务代码镜像仅在其上追加应用层。每次更新代码仍发布 `latest` 镜像，发布前校验候选镜像与锁定运行环境的所有层摘要，并记录与上一版 `latest` 不共用的层大小。只有依赖版本或 Python 基础镜像变化时才构建新的依赖镜像。NAS 保留已缓存的同一运行环境层时，更新只需要下载新的应用层。
 
 ## 运行规则
 
