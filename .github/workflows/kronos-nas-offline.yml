@@ -1,0 +1,47 @@
+name: Export Kronos NAS offline image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Published Kronos image tag
+        required: true
+        default: latest
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull the published AMD64 image
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull --platform linux/amd64 "$image:$IMAGE_TAG"
+          docker tag "$image:$IMAGE_TAG" "$image:latest"
+          docker image inspect "$image:latest" --format 'Platform={{.Os}}/{{.Architecture}} Image={{.Id}}'
+      - name: Export Docker import archive
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          mkdir offline-image
+          file="offline-image/kronos-${IMAGE_TAG}-linux-amd64.tar.gz"
+          docker save "$image:latest" | gzip -1 > "$file"
+          (cd offline-image && sha256sum "$(basename "$file")" > SHA256SUMS)
+          ls -lh offline-image
+      - name: Upload offline image
+        uses: actions/upload-artifact@v4
+        with:
+          name: kronos-nas-offline-${{ inputs.image_tag }}
+          path: offline-image/
+          compression-level: 0
+          retention-days: 7
