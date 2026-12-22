@@ -92,20 +92,74 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 .theme-toggle:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .theme-icon{font-size:18px;line-height:1}
 @media(max-width:600px){main{padding:12px}.metric{font-size:20px}}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.report,.guide,.trial{line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.report h3{margin:0;font-size:18px}
+.report header strong{color:var(--accent)}
+.report p,.guide p,.trial p{margin:8px 0}
+.report .line{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--border)}
+.report .line span:last-child{text-align:right}
+.vote{display:grid;grid-template-columns:80px 1fr 132px;align-items:center;gap:10px;margin:8px 0}
+.track{height:7px;background:var(--border);display:flex;border-radius:5px;overflow:hidden}
+.track i:first-child{background:var(--accent)}
+.track i:last-child{background:var(--negative)}
+.guide,.trial{margin-top:14px}
+summary{cursor:pointer;font-weight:600;min-height:44px;padding:10px 0}
+.guide,.trial{padding-block:6px}
+.guide article{padding:8px 0}
+.guide b,.trial b{color:var(--accent)}
+button,select,input{min-height:44px;font:inherit}
+button,input{border-radius:7px;border:1px solid var(--control-border);color:var(--text);background:var(--surface);padding:6px 12px}
+button{cursor:pointer}
+button:hover{background:var(--control-hover)}
+input{width:108px}
+dialog.panel{color:var(--text);width:min(620px,94vw);max-height:90dvh}
+dialog::backdrop{background:#060c16aa}
+.trial header{justify-content:flex-start}
+#comparison{padding:10px 0}
+#comparison article{background:var(--background);border-radius:8px;padding:12px}
+@media(max-width:850px){.pair{grid-template-columns:1fr}.vote{grid-template-columns:72px 1fr 120px;font-size:13px;gap:5px}.report{padding:12px}h1{font-size:21px}}
 </style></head>
 <body><main>
 <header><div><h1>Kronos · BTC 1H / 4H 模拟推理</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
 <section class="summary" style="margin-top:20px">
 <div class="panel"><small>后台状态</small><div class="metric" id="worker">连接中</div><div class="muted" id="heartbeat"></div></div>
-<div class="panel"><small>BTC 1H · 固定幅度 0.20%</small><div class="metric" id="accuracy1">—</div><div class="muted" id="entries1">入场 / 结算 —</div></div>
-<div class="panel"><small>BTC 4H · 严格滚动</small><div class="metric" id="accuracy4">—</div><div class="muted" id="entries4">入场 / 结算 —</div></div>
+<div class="panel"><small>1H 命中率 · 固定幅度 0.20%</small><div class="metric" id="accuracy1">—</div><div class="muted" id="entries1">入场 / 结算 —</div></div>
+<div class="panel"><small>4H 命中率 · 滚动幅度</small><div class="metric" id="accuracy4">—</div><div class="muted" id="entries4">入场 / 结算 —</div></div>
 </section>
-<h2>当前场次及入场信号</h2><div class="panel table"><table><thead><tr><th>策略</th><th>状态</th><th>开盘时间</th><th>Mini</th><th>Small</th><th>Base</th><th>票数 / Q20</th><th>票数 / Q20 门槛</th><th>预测幅度</th><th>幅度门槛</th><th>判定</th><th>场次结束</th></tr></thead><tbody id="current"></tbody></table></div>
-<header><h2>历史模拟记录</h2><select id="filter"><option value="">所有策略</option><option value="BTC-1H">BTC 1H</option><option value="BTC-4H">BTC 4H</option></select></header>
-<div class="panel table"><table><thead><tr><th>策略</th><th>开盘时间</th><th>信号</th><th>票数 / Q20</th><th>预测幅度</th><th>幅度门槛</th><th>实际结果</th><th>判定</th><th>盈亏</th></tr></thead><tbody id="history"></tbody></table></div>
+<details class="panel guide" open>
+<summary>初次使用 · 从 240 根 K 线到一次入场</summary>
+<div class="pair">
+<article><b>01　模型看到了什么？</b>
+<p>开盘时取 Binance BTC 永续最近 240 根已收盘 K 线。1H 看 10 天，4H 看 40 天。每根包含开、高、低、收、成交量和成交额。4H 场次若与交易所周期错开，就按场次起点重新聚合小时线。</p>
+<p>数据标准化后，Tokenizer 把行情编码成模型能读的序列。Mini 使用 2k 版，Small 和 Base 使用 base 版。三个模型结合时间信息，各生成 30 种下一根 K 线的可能走势。采样占比不能直接当作胜率。</p></article>
+<article><b>02　为什么多数看涨也可能跳过？</b>
+<p>每条路径用预测收盘价与预测开盘价比较。每个模型按涨跌多数定方向，平票看平均价差，非负算涨。两个模型同向即可确定信号，入场要求三个都同向。</p>
+<p>票数取各模型较多一侧的票数，再取中位数。例如 18、22、26 票，最终看 22 票。随后还要检查 Q20 和预测幅度。后台记录首个拦截原因，下方同时列出各项独立比较。</p></article>
+</div>
+<details><summary>读懂 Q20、预测幅度和滚动校准（WFO）</summary>
+<p><b>Q20 看偏弱的路径。</b> 将 90 条路径的开收盘对数收益按信号方向调整正负，除以过去 24 小时同周期对数收益的均方根，再取第 20 百分位。越高表示靠后的一组走势也更支持该方向。例如 −0.15 能通过 −0.25 的门槛。这里的单位是近期波动的倍数。</p>
+<p><b>幅度看相对上一根收盘价的变化。</b> 对每条路径计算（预测收盘价 ÷ 上一根实际收盘价 − 1）× 100%，看跌时反转符号，再取全部路径的中位数。看跌时从 100 降到 99.7，方向幅度是 +0.30%。负值表示中位走势与信号相反。</p>
+<p><b>每 30 天更新筛选门槛。</b> 用此前 60 天的 Binance K 线方向校准票数与 Q20。1H 共 1,440 场，幅度固定 0.20%。4H 共 360 场，进一步在入场 18 至 36 场的候选中优先选 Wilson 95% 区间下限最高的幅度，无合格门槛时暂停入场。下限反映样本量带来的不确定性。</p>
+<p>校准只更新筛选规则，模型权重保持不变。校准命中率用于选参数，页面累计命中率只算已入场且经 Polymarket 官方结算的记录。两者样本和结果来源不同。</p>
+</details></details>
+<header><h2>当前场次及入场信号</h2><span class="muted">每 5 秒更新 · 浏览器本地时间</span></header>
+<section class="pair" id="current"></section>
+<details class="panel trial">
+<summary>幅度门槛试算 · 用近期结果比较出手率与命中率</summary>
+<p>每个周期最多读取最近 100 场，只比较已有官方结果、正常完成筛选的场次。保留每场原有的方向、票数和 Q20 条件，用统一幅度替换原门槛。试算只在本页生效。</p>
+<header><label>周期 <select id="period"><option>BTC-1H</option><option>BTC-4H</option></select></label>
+<label>试算幅度（%） <input id="threshold" type="number" min="0" step="any" value="0.20"></label>
+<button id="reset" type="button">填入最新门槛</button></header>
+<div id="comparison" aria-live="polite"></div>
+<p class="muted">先观察新增和移除的场次，再用未参与选参的时间段验证。少量样本的高命中率可能来自偶然波动。</p>
+</details>
+<dialog class="panel" id="review" aria-labelledby="reviewTitle"><header><strong id="reviewTitle">场次复盘</strong><form method="dialog"><button>关闭</button></form></header><div class="report" id="detail"></div></dialog>
+<header><h2>历史模拟记录</h2><select id="filter" aria-label="历史策略"><option value="">所有策略</option><option value="BTC-1H">BTC 1H</option><option value="BTC-4H">BTC 4H</option></select></header>
+<div class="panel table"><table><thead><tr><th>复盘</th><th>策略</th><th>开盘时间</th><th>信号</th><th>票数 / Q20</th><th>预测幅度</th><th>幅度门槛</th><th>实际结果</th><th>判定</th><th>盈亏</th></tr></thead><tbody id="history"></tbody></table></div>
 <h2>各策略累计</h2><div class="panel table"><table><thead><tr><th>策略</th><th>运行场次</th><th>入场</th><th>出手率</th><th>已结算</th><th>命中</th><th>方向命中率</th><th>模拟毛盈亏</th></tr></thead><tbody id="stats"></tbody></table></div>
 <p class="muted">固定 50¢ 模拟入场 · 持有至各自场次结算 · 1 份 / 场 · 未扣费用 · 时间按浏览器本地时区显示。</p>
-</main><script>
+</main><script src="{{ url_for('static', filename='reports.js') }}"></script><script>
 const $=id=>document.getElementById(id);
 const keys=["BTC-1H","BTC-4H"];
 const phases={running:"运行中",loading_models:"加载模型",model_error:"模型错误",waiting_worker:"等待后台",database_error:"数据库错误",calibrating:"WFO 校准",predicting:"正在推理",checking_market:"查询场次",market_found:"已找到场次",waiting_market:"等待场次",pending:"待推理",entered:"模拟持仓",skipped:"已跳过",settled:"已结算",skipped_settled:"跳过（已结束）",data_error:"接口异常"};
@@ -115,10 +169,8 @@ const fmt=(x,d=2)=>x==null?"—":Number(x).toFixed(d);
 const pct=x=>x==null?"—":fmt(x,3)+"%";
 const money=x=>x==null?"—":(x>0?"+":"")+"$"+Number(x).toFixed(2);
 const when=t=>t?new Date(t*1000).toLocaleString("zh-CN",{hour12:false}):"—";
-const row=(body,values)=>{const tr=document.createElement("tr");for(let v of values){const td=document.createElement("td");td.textContent=v??"—";tr.append(td)}body.append(tr)};
+const row=(body,values)=>{const tr=document.createElement("tr");for(let v of values){const td=document.createElement("td");td.textContent=v??"—";tr.append(td)}body.append(tr);return tr};
 const empty=body=>body.replaceChildren();
-const model=(r,n)=>r?.models?.[n]?direction(r.models[n].direction)+" "+r.models[n].up+"/"+r.models[n].down:"—";
-const gateText=g=>g?.votes==null?"—":g.votes+" / "+(g.q20==null?"不限":fmt(g.q20,2));
 const signalText=r=>r?.votes==null?"—":fmt(r.votes,0)+" / "+fmt(r.q20,3);
 let cached=null;
 function draw(data){cached=data;const worker=data.worker||{};const stale=(worker.heartbeat_age??0)>120;
@@ -131,12 +183,10 @@ function draw(data){cached=data;const worker=data.worker||{};const stale=(worker
    $("accuracy"+suffix).textContent=s?.settled?fmt(100*s.hits/s.settled,2)+"%":"—";
    $("entries"+suffix).textContent="入场 / 结算 "+(s?s.entries+" / "+s.settled:"—");
  }
- empty($("current"));for(const key of keys){const status=data.strategies[key]||{};const r=data.rounds.find(r=>r.strategy===key&&r.start<=data.now&&r.end>data.now);const g=r?.gate||data.gates[key]||{};
- const openingError=r?.reason==="opening_failed"?r.opening_last_error:null;
- row($("current"),[key,phases[status.phase]||status.phase||"等待",when(r?.start),...["mini","small","base"].map(n=>model(r,n)),signalText(r),gateText(g),pct(r?.anchor_median_pct),pct(g.magnitude_pct),status.error||openingError||reason[r?.reason]||"—",when(r?.end||status.next_open)])}
- empty($("history"));for(const r of data.rounds.filter(r=>!$("filter").value||r.strategy===$("filter").value))row($("history"),[r.strategy,when(r.start),direction(r.direction),signalText(r),pct(r.anchor_median_pct),pct(r.gate?.magnitude_pct),direction(r.winner),reason[r.reason]||phases[r.state],money(r.pnl)]);
+ renderReports(data);
  empty($("stats"));for(const s of data.stats)row($("stats"),[s.strategy,s.rounds,s.entries,s.rounds?fmt(100*s.entries/s.rounds,2)+"%":"—",s.settled,s.hits,s.settled?fmt(100*s.hits/s.settled,2)+"%":"—",money(s.pnl)]);
 }
 async function refresh(){try{const res=await fetch("/api/status",{cache:"no-store"});draw(await res.json())}catch(e){$("worker").textContent="连接失败";$("heartbeat").textContent=String(e)}}
+$("period").onchange=resetTrial; $("reset").onclick=resetTrial; $("threshold").oninput=compareTrial;
 $("filter").addEventListener("change",()=>{if(cached)draw(cached)});refresh();setInterval(refresh,5000);
 </script></body></html>

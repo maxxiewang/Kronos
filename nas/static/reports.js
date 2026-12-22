@@ -1,0 +1,134 @@
+// Shared by the live cards and the historical snapshot dialog.
+function add(parent, tag, text, cls) {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (cls) el.className = cls;
+    parent.append(el);
+    return el;
+}
+
+function report(box, key, r, status, fallback) {
+    const gate = r?.gate || fallback;
+    const top = add(box, "header");
+    add(top, "h3", key + (r?.direction ? " · 看" + direction(r.direction) : ""));
+    const phase = r?.state || status.phase;
+    add(top, "strong", phases[phase] || phase || "等待后台");
+    add(box, "div", r ? when(r.start) + " 至 " + when(r.end) : "暂无当前场次", "muted");
+    const error = status.error || (r?.reason === "opening_failed" && r.opening_last_error);
+    if (error) add(box, "p", error, "bad");
+    if (r?.reason) add(box, "p", "判定 · " + (reason[r.reason] || r.reason), "accent");
+    if (r?.winner) add(box, "p", "官方结果 · " + direction(r.winner) +
+        (r.direction ? (r.direction === r.winner ? " · 方向命中" : " · 方向未中") : "") +
+        (r.entered ? " · " + money(r.pnl) : " · 未入场"));
+    if (r?.models) {
+        add(box, "p", "上一根收盘价 " + fmt(r.reference_price) + " USDT　·　开盘后 " +
+            (r.opening_delay_seconds ?? "—") + " 秒生成信号", "muted");
+        for (const name of ["mini", "small", "base"]) {
+            const m = r.models[name];
+            if (!m) continue;
+            const line = add(box, "div", null, "vote");
+            add(line, "strong", name[0].toUpperCase() + name.slice(1) + " " + direction(m.direction));
+            const bar = add(line, "div", null, "track");
+            for (const n of [m.up, m.down]) add(bar, "i").style.width = n / 30 * 100 + "%";
+            add(line, "span", "涨 " + m.up + "　跌 " + m.down + "　平 " + (30-m.up-m.down));
+        }
+    }
+    function line(label, value, cls) {
+        const item = add(box, "div", null, "line");
+        add(item, "span", label);
+        add(item, "span", value, cls);
+    }
+    if (r?.unanimous != null) line("三模型同向", r.unanimous ? "一致" : "分歧", r.unanimous ? "positive" : "bad");
+    if (!gate) {
+        add(box, "p", "暂无门槛记录", "muted");
+        return;
+    }
+    if (!r?.gate) add(box, "p", "最新校准记录 · 尚未用于本场", "muted");
+    if (!gate.enabled) add(box, "p", "本期无合格门槛，暂停入场", "bad");
+    function check(label, value, limit, format, free) {
+        const active = r?.gate && gate.enabled && value != null && !free && limit != null;
+        const passed = value >= limit;
+        line(label, format(value) + "　" + (free ? "不限" : "门槛 " + format(limit)) +
+            (active ? (passed ? " · 通过" : " · 未过") : ""),
+            active ? (passed ? "positive" : "bad") : "");
+    }
+    check("中位票数", r?.votes, gate.votes, v => fmt(v, 0), gate.votes === 0);
+    check("Q20", r?.q20, gate.q20, v => fmt(v, 3), gate.q20 == null);
+    check("预测幅度", r?.anchor_median_pct, gate.magnitude_pct, pct, false);
+    const n = gate.calibration_entries;
+    add(box, "p", (gate.source === "historical_wfo" ? "历史校准" : "滚动校准") +
+        " · " + (gate.magnitude_mode === "fixed" ? "固定幅度" : "动态幅度") +
+        " · 校准命中 " + (n ? gate.calibration_hits + "/" + n + "（" +
+        fmt(100 * gate.calibration_hits / n, 1) + "%）" : "—") +
+        (gate.wilson_lower == null ? "" : " · Wilson 下限 " + fmt(100 * gate.wilson_lower, 1) + "%"), "muted");
+    add(box, "div", "适用期 " + when(gate.start) + " 至 " + when(gate.end), "muted");
+}
+
+function resetTrial() {
+    $("threshold").value = cached?.gates[$("period").value]?.magnitude_pct ?? "";
+    compareTrial();
+}
+
+function compareTrial() {
+    const box = $("comparison");
+    empty(box);
+    if (!cached) return;
+    const cutoff = $("threshold").valueAsNumber;
+    if (!Number.isFinite(cutoff) || cutoff < 0) {
+        box.textContent = "请输入非负幅度，0.20 表示 0.20%。";
+        return;
+    }
+    const sample = cached.rounds.filter(r => r.strategy === $("period").value &&
+        r.done && r.winner && r.direction && r.gate?.enabled && r.anchor_median_pct != null &&
+        ["passed", "models_disagree", "votes_below_threshold", "q20_below_threshold",
+         "magnitude_below_threshold"].includes(r.reason));
+    if (!sample.length) {
+        box.textContent = "暂无符合条件的已结算场次。";
+        return;
+    }
+    // Only these two reasons reached the magnitude check in entry_reason().
+    const original = sample.filter(r => r.entered);
+    const trial = sample.filter(r => ["passed", "magnitude_below_threshold"].includes(r.reason)
+        && r.anchor_median_pct >= cutoff);
+    const pair = add(box, "div", null, "pair");
+    for (const [label, entries] of [["原规则", original], ["试算", trial]]) {
+        const card = add(pair, "article");
+        const hits = entries.filter(r => r.direction === r.winner).length;
+        add(card, "b", label + " · 入场 " + entries.length + " / " + sample.length);
+        add(card, "div", "出手率 " + fmt(100 * entries.length / sample.length, 1) +
+            "%　命中 " + hits + " 场　命中率 " + (entries.length ? fmt(100 * hits / entries.length, 1) + "%" : "—"));
+    }
+    const changes = sample.filter(r => Boolean(r.entered) !== trial.includes(r));
+    add(box, "p", changes.length ? changes.length + " 场判定发生变化" : "入场场次没有变化");
+    for (const r of changes) add(box, "div", (r.entered ? "移除" : "新增") + " · " + when(r.start) +
+        " · " + pct(r.anchor_median_pct) + " · 看" + direction(r.direction) + " / 实际" + direction(r.winner));
+}
+
+function renderReports(data) {
+    empty($("current"));
+    for (const key of keys) {
+        const r = data.rounds.find(r => r.strategy === key && r.start <= data.now && r.end > data.now);
+        report(add($("current"), "article", null, "panel report"), key, r, data.strategies[key] || {}, data.gates[key]);
+    }
+    compareTrial();
+    const history = $("history");
+    const records = data.rounds.filter(r => !$("filter").value || r.strategy === $("filter").value);
+    // Preserve focused buttons during polling.
+    const signature = JSON.stringify(records);
+    if (signature === renderReports.last) return;
+    renderReports.last = signature;
+    empty(history);
+    if (!records.length) add(add(history, "tr"), "td", "暂无模拟记录", "muted").colSpan = 10;
+    for (const r of records) {
+        const tr = row(history, ["", r.strategy, when(r.start), direction(r.direction), signalText(r),
+            pct(r.anchor_median_pct), pct(r.gate?.magnitude_pct), direction(r.winner),
+            reason[r.reason] || phases[r.state], money(r.pnl)]);
+        const button = add(tr.cells[0], "button", "详情");
+        button.setAttribute("aria-label", r.strategy + " " + when(r.start) + " 详情");
+        button.onclick = () => {
+            empty($("detail"));
+            report($("detail"), r.strategy, r, {});
+            $("review").showModal();
+        };
+    }
+}
