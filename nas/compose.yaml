@@ -10,7 +10,6 @@ services:
       NO_PROXY: "localhost,127.0.0.1"
       HF_HUB_OFFLINE: "1"
       OMP_NUM_THREADS: "4"
-      KRONOS_ASSETS: "${KRONOS_ASSETS:-BTC,HYPE}"
       KRONOS_OPEN_GRACE_SECONDS: "${KRONOS_OPEN_GRACE_SECONDS:-300}"
       KRONOS_WEIGHTS: "/weights"
       KRONOS_DB: "/state/kronos.sqlite3"

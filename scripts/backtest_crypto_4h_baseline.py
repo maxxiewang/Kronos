@@ -140,14 +140,14 @@ def score(marks, paths):
     return marks
 
 
-def select(calibration, gates):
+def select(calibration, gates, min_entries=72):
     truth = calibration.direction.eq(calibration.actual).to_numpy()
     best = None
     for q20 in gates:
         for votes in VOTES:
             chosen = gate(calibration, votes, q20)
             count = int(chosen.sum())
-            if count < 72:
+            if count < min_entries:
                 continue
             hits = int((chosen & truth).sum())
             rank = wilson(hits, count), count
@@ -155,7 +155,7 @@ def select(calibration, gates):
                 best = rank, dict(votes=votes, q20=q20, calibration_entries=count,
                                   calibration_hits=hits, wilson_lower=rank[0])
     if best is None:
-        raise ValueError("No gate met the 72-case calibration minimum.")
+        raise ValueError(f"No gate met the {min_entries}-case calibration minimum.")
     return best[1]
 
 

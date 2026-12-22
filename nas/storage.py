@@ -37,23 +37,22 @@ class Store:
         with self.connection:
             self.connection.execute("INSERT OR REPLACE INTO gates VALUES (?,?)", (asset,json.dumps(value,allow_nan=False)))
 
-    def round(self, slug):
-        row = self.connection.execute("SELECT payload FROM rounds WHERE slug=?", (slug,)).fetchone()
+    def round(self, slug, strategy=None):
+        key = f"{strategy}:{slug}" if strategy else slug
+        row = self.connection.execute("SELECT payload FROM rounds WHERE slug=?", (key,)).fetchone()
         return json.loads(row["payload"]) if row else None
 
     def save_round(self, row):
+        key = f"{row['strategy']}:{row['slug']}" if row.get('strategy') else row['slug']
         with self.connection:
             self.connection.execute("INSERT OR REPLACE INTO rounds VALUES (?,?,?,?,?,?)",
-                (row["slug"],row["asset"],row["start"],row["end"],int(row.get("done",False)),
+                (key,row["asset"],row["start"],row["end"],int(row.get("done",False)),
                  json.dumps(row,allow_nan=False)))
 
-    def open_rounds(self):
+    def open_rounds(self, strategies=None):
+        query="SELECT payload FROM rounds WHERE done=0"
+        if strategies:
+            placeholders=','.join('?' for _ in strategies)
+            query+=f" AND json_extract(payload,'$.strategy') IN ({placeholders})"
         return [json.loads(row["payload"]) for row in self.connection.execute(
-            "SELECT payload FROM rounds WHERE done=0 ORDER BY end")]
-
-    def exit_samples(self, asset, before, after):
-        rows=self.connection.execute(
-            "SELECT payload FROM rounds WHERE asset=? AND done=1 AND start>=? AND start<?",
-            (asset,after,before))
-        return [item["calibration_sample"] for row in rows
-                if (item:=json.loads(row["payload"])).get("calibration_sample") is not None]
+            query+" ORDER BY end",tuple(strategies or ()))]

@@ -9,18 +9,28 @@ import torch
 
 from model import Kronos,KronosTokenizer
 from model.kronos import calc_time_stamps
-from scripts.backtest_crypto_4h_baseline import score,select,Q20
+from nas.strategies import STRATEGIES,fit_gate
+from scripts.backtest_btc_4h_magnitude import score_magnitudes
 from scripts.compare_chainlink_240 import resample
-from scripts.compare_chainlink_backtest import FEATURES,MODELS,SAMPLES,forecast_data,opening_volatility,path_forecasts,fit_offset
+from scripts.compare_chainlink_backtest import FEATURES,MODELS,SAMPLES,forecast_data,path_forecasts
 from scripts.kronos_path_sampling import normalize,generate_cached
 
 LOOKBACK=240
-FIT_DAYS=60
 PERIOD=30*86400
 
 
 def seed_for(text):
     return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8],"little")
+
+
+def opening_features(candles, positions, paths, hours):
+    """Use completed 24-hour volatility and the last known Binance closing price."""
+    positions=np.asarray(positions)
+    closes=candles.close.to_numpy()[positions[:,None]-1-np.arange(24//hours,-1,-1)]
+    typical=np.sqrt(np.square(np.diff(np.log(closes),axis=1)).mean(axis=1))
+    if not np.isfinite(typical).all() or not (typical>0).all():
+        raise ValueError("Invalid recent volatility")
+    return score_magnitudes(pd.DataFrame({"typical_move":typical}),paths,closes[:,-1])
 
 
 class Models:
@@ -58,64 +68,47 @@ class Models:
         return result
 
     def opening(self,feeds,round_):
+        strategy=STRATEGIES[round_["strategy"]]
         asset,start=round_["asset"],round_["start"]
-        if start%14400==0:
-            candles=feeds.candles(asset,"4h",start,LOOKBACK)
+        if round_["end"]-start!=strategy.hours*3600 or start%3600:
+            raise ValueError("Market window is not aligned with the strategy")
+        if strategy.hours==1 or start%14400==0:
+            candles=feeds.candles(asset,strategy.interval,start,LOOKBACK)
         else:
             # Four complete hours per bar, anchored to this market rather than UTC midnight.
             hourly=feeds.candles(asset,"1h",start,LOOKBACK*4)
             candles=resample(hourly,(start//3600)%4)
         if len(candles)!=LOOKBACK or int(candles.available_at_utc.iloc[-1].timestamp())!=start:
             raise ValueError("Opening input is not aligned")
-        paths=self.live(candles,1,MODELS,round_["slug"]+":open")
-        typical=float(np.sqrt(np.square(np.diff(np.log(candles.close.to_numpy()[-7:]))).mean()))
-        if typical<=0:
-            raise ValueError("Invalid recent volatility")
-        result=score(pd.DataFrame({"typical_move":[typical]}),paths).iloc[0]
+        paths=self.live(candles,1,MODELS,f"{strategy.key}:{start}:open")
+        result=opening_features(candles,[len(candles)],paths,strategy.hours).iloc[0]
         return dict(direction=result.direction,unanimous=bool(result.unanimous),votes=int(result.votes),
                     q20=float(result.q20),last_input_close=start,
+                    anchor_median_pct=float(result.anchor_median_pct),
+                    reference_price=float(result.last_observed_close),
                     models={name:dict(direction=result[f"{name}_direction"],up=int(result[f"{name}_up_votes"]),
                                       down=int(result[f"{name}_down_votes"])) for name in MODELS},
                     paths={name:value[0].tolist() for name,value in paths.items()})
 
-    def reestimate(self,feeds,round_):
-        checkpoint=round_["start"]+3600
-        candles=feeds.candles(round_["asset"],"1h",checkpoint,LOOKBACK)
-        paths=self.live(candles,3,("mini","small"),round_["slug"]+":checkpoint")
-        anchor=float(candles.open.iloc[-1])
-        close=float(candles.close.iloc[-1])
-        vol=float(np.sqrt(np.square(np.diff(np.log(candles.close.to_numpy()[-26:-1]))).mean()))
-        if vol<=0:
-            raise ValueError("Invalid hourly volatility")
-        held=round_["direction"]=="Up"
-        votes={name:int(((value[0,:,-1,3]>=anchor)==held).sum()) for name,value in paths.items()}
-        raw=sum(votes.values())/(2*SAMPLES)
-        move=(1 if held else -1)*float(np.log(close/anchor))/vol
-        return dict(features=[move,round_["votes"],round_["q20"],raw],raw_probability=raw,
-                    reference=anchor,first_hour_close=close,held_votes=votes,last_input_close=checkpoint,
-                    paths={name:value[0].tolist() for name,value in paths.items()})
-
-    @torch.inference_mode()
-    def calibrate(self,feeds,asset,start):
-        end=start
-        n=360
-        candles=feeds.candles(asset,"4h",end,LOOKBACK+n)
+    def calibration_steps(self,feeds,strategy_key,start):
+        strategy=STRATEGIES[strategy_key]
+        n=strategy.calibration_windows
+        candles=feeds.candles("BTC",strategy.interval,start,LOOKBACK+n)
         times=candles.index[LOOKBACK:]
         context=forecast_data(candles,times,LOOKBACK,1,False)
-        uniforms=np.random.default_rng(seed_for(f"{asset}:{start}:wfo")).random((1,2,n,SAMPLES),dtype=np.float32)
-        paths={name:path_forecasts(self.models[name],self.tokenizer(name),context,uniforms) for name in MODELS}
-        marks=score(pd.DataFrame({"typical_move":opening_volatility(candles,times)}),paths)
+        uniforms=np.random.default_rng(seed_for(f"{strategy_key}:{start}:wfo")).random((1,2,n,SAMPLES),dtype=np.float32)
+        paths={}
+        # Yield between batches so the same model instances can serve new markets.
+        for name in MODELS:
+            parts=[]
+            for begin in range(0,n,24):
+                end=min(begin+24,n)
+                with torch.inference_mode():
+                    parts.append(path_forecasts(self.models[name],self.tokenizer(name),
+                                 tuple(data[begin:end] for data in context),uniforms[:,:,begin:end]))
+                yield
+            paths[name]=np.concatenate(parts)
+        marks=opening_features(candles,np.arange(LOOKBACK,len(candles)),paths,strategy.hours)
         actual=candles.loc[times]
         marks["actual"]=np.select((actual.close>actual.open,actual.close<actual.open),("Up","Down"),default="Flat")
-        selected=select(marks,Q20)
-        return selected
-
-
-def calibrated_probability(observations,price,features):
-    if len(observations)<48:
-        return None
-    train=np.asarray([sample["features"] for sample in observations],float)
-    marks=np.asarray([sample["price"] for sample in observations],float)
-    outcomes=np.asarray([sample["payout"] for sample in observations],int)
-    estimate=fit_offset(marks,train,outcomes,np.array([price]),np.asarray([features],float))
-    return float(estimate[0])
+        return fit_gate(strategy,marks)

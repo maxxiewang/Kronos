@@ -1,6 +1,6 @@
 # Kronos NAS 部署
 
-适用绿联 DXP4800 Pro（Intel x86-64，16 GB 内存）。一个 Compose 项目包含后台 Worker 和 Web 状态页面，镜像采用 Linux amd64 CPU 版 PyTorch。默认启用 BTC、HYPE 两个币种，共享三套常驻模型权重。
+适用绿联 DXP4800 Pro（Intel x86-64，16 GB 内存）。一个 Compose 项目包含后台 Worker 和 Web 状态页面，镜像采用 Linux amd64 CPU 版 PyTorch。运行 BTC 1H 和 BTC 4H 两条独立策略，共享三套常驻模型权重。
 
 ## NAS 文件目录
 
@@ -35,24 +35,40 @@ docker compose logs -f kronos-worker
 
 浏览器访问 `http://NAS_IP:3083/status`。在 UGOS 图形界面里也可先拉镜像，再导入此 Compose 项目。
 
-默认使用 CPU 4 线程。可以在 Compose 的环境变量中调整 `KRONOS_ASSETS` 和 `OMP_NUM_THREADS`。需要换端口时修改 `KRONOS_PORT`。更新镜像后重新执行 pull 和 up。需要停服务时执行 `docker compose down`。保留 `state/` 可保留历史、门槛和模拟结果。
+默认使用 CPU 4 线程，可通过 `OMP_NUM_THREADS` 调整。需要换端口时修改 `KRONOS_PORT`。更新现有 NAS 项目时，在原 Compose 目录执行：
+
+```sh
+docker pull ghcr.io/maxxiewang/kronos:latest
+docker compose up -d --force-recreate kronos-worker kronos-web
+docker compose ps
+```
+
+Worker 和 Web 都使用新镜像，原 Compose 文件可以继续使用。旧版 `KRONOS_ASSETS` 环境变量无需专门清理，新 Worker 固定运行两条 BTC 策略。保留 `pretrained/` 与 `state/` 目录即可复用权重和 SQLite 历史记录。需要停服务时执行 `docker compose down`。
 
 GitHub Actions 按 `nas/Dockerfile.runtime` 和 `nas/requirements.txt` 的内容为 Python/PyTorch 依赖镜像生成固定版本标签。业务代码镜像在该版本上追加应用层，NAS 更新时复用已下载的依赖层。初始依赖版本直接沿用已发布的镜像层。只有依赖版本或 Python 基础镜像变化时才构建新的依赖镜像。
 
 ## 运行规则
 
-- 实时数据来自 Binance 永续公开 K 线、Polymarket Gamma 场次、CLOB 公开盘口和 Data API v2 成交。
-- Binance 主接口为 `fapi.binance.com`，发生连接或数据错误时使用提供同一 USD-M K 线的 `www.binance.com/fapi/v1/klines`。Mihomo 需能访问两个域名。开盘失败时保留具体错误与重试次数。
-- 开盘根据实际市场起止时间对齐最近 240 根已收盘 4h K 线。Mini、Small、Base 各保存 30 条原始预测路径，采用各币种 WFO 门槛进行三模型同向、票数和 Q20 筛选。
-- 每次决策的原始路径、模型票数和原因都保存到 SQLite。固定 50¢ 每场模拟买入 1 份，记录当时可用的盘口 bid/ask。默认开盘等待上限五分钟。
-- 已入场场次一小时后，用最近 240 根 1h K 线和 Mini、Small 各 30 条剩余三小时预测计算重估特征。第 61–65 分钟的第一个已完成且有成交的分钟收盘价作为参考。若可用滚动样本不少于 48，估计价值比参考价格低至少 2¢ 时模拟退出。样本不足、无成交或错过窗口时保持持仓至官方结算。
-- 入口门槛每 30 天，用此前 60 天币安原生 4h K 线重新选择。初始折和带价格的历史退出校准样本来自本工程已验证回测。初始折有效期过后，Worker 在线重新校准。原始预测模型权重保持固定。
-- 2026-12-21 的初始退出校准有效样本 BTC 147、HYPE 2。只有满足 48 笔门槛时启用校准退出。之后用已结算的本地模拟记录和仍在窗口内的历史记录滚动更新。
-- Web 状态页展示后台心跳、当前市场、每个模型投票、门槛、开盘信号、一小时重估、最新失败原因、官方结果和累计模拟盈亏。全部交易为固定价模拟，接口使用公开读取。
-- 空白启动先读取当前市场。如果已经过了开盘等待窗口，则记录跳过，下一场正常开始。重启通过场次 slug 幂等地恢复已有模拟持仓。
+| 策略 | BTC 1H | BTC 4H |
+|---|---|---|
+| 历史输入 | 最近 240 根已收盘 1h K 线 | 最近 240 根已收盘 4h K 线 |
+| 方向 | Mini、Small、Base 各 30 条路径，三模型同向 | 同左 |
+| 票数、Q20 | 60 天校准、30 天应用的原基线门槛 | 同左，使用独立的 4H 门槛 |
+| 额外幅度 | 中位同向预测幅度固定达到 0.20% | 中位同向预测幅度达到严格滚动 10% 档的门槛 |
+| 模拟持仓 | 固定 50¢ 买入 1 份并持有至官方结算 | 同左 |
+
+- 行情使用 Binance 永续公开 K 线，场次及结算来自 Polymarket Gamma，入场时有需求则记录 CLOB 公开盘口 bid/ask。两个周期使用自己的真实开盘、结束时间。
+- 每场的额外幅度为 90 条预测路径相对于场次开盘前已知 Binance 收盘价的同向涨跌幅中位数。Q20 采用过去 24 小时对应周期的典型波动计算。
+- BTC 1H 直接使用与其开盘时刻对齐的已收盘小时线。若 BTC 4H 开盘与 Binance 原生 4H 边界错开，使用开盘前已经收盘的 960 根小时线聚合成 240 根与实际开盘对齐的 4H 输入。
+- Binance 主接口为 `fapi.binance.com`，发生连接或数据错误时切换至 `www.binance.com/fapi/v1/klines`。1H 滚动校准所需的 1,680 根历史小时线分页获取，并验证完整性和收盘时间。
+- 两条策略均每 30 天重新选择票数及 Q20。BTC 4H 同时按前 60 天 5% 至 10% 的校准入场量选额外幅度门槛。BTC 1H 的额外幅度始终为 0.20%。校准用 Binance 原生时间窗及已结束标签。新折推理分批执行，允许两个周期的新场次在校准批次之间处理，校准尚未就绪且超过开盘窗口的场次记为跳过。
+- 初始折来自已核对的回测归档，适用 2026-12-09 08:00 UTC 至 2027-01-08 08:00 UTC。BTC 1H 初始票数门槛 0、Q20 门槛 −0.25，固定幅度 0.20%。BTC 4H 初始票数门槛 0、Q20 不限，严格滚动幅度门槛约 0.3893%。
+- 每场原始预测路径、方向、票数、Q20、参考价、预测幅度及跳过原因保存到 SQLite。两条策略分别存储场次与门槛，并分别统计出手率、命中率和模拟盈亏。默认开盘等待上限为 5 分钟，错过开盘时记录跳过。
+- Web 状态页按 BTC 1H 与 BTC 4H 展示当前市场、门槛、模型结果、独立历史记录及累计指标。持有期间等待 Polymarket 官方双元结算。
+- 已有数据库中的历史记录仍保存在原有记录中，新策略记录使用独立的键。后台仅发现和处理这两条配置的策略场次。空白启动读取当前市场，重启根据策略与场次标识幂等恢复。
 
 ## 本地与构建验证
 
-`python -m nas.smoke` 验证模拟入场、重估、提前退出、结算、重启恢复、DB 与 Web 接口。模型和行情的实际连接从本机进行了真实推理验证。GitHub Actions 在构建成功后验证 Compose 和容器，再推送 latest 与提交 SHA 标签。
+`python -m nas.smoke` 验证两个周期的时间对齐、分页 K 线、入场筛选、独立持仓、官方结算、旧数据库兼容、重启恢复及页面接口。GitHub Actions 在构建成功后验证 Compose 和容器，再推送 latest 与提交 SHA 标签。
 
-生成初始 WFO 与退出历史数据的脚本为 `scripts/prepare_nas_seed.py`。数据、权重和运行数据库不需要提交进 Git。
+生成初始门槛的脚本为 `scripts/prepare_nas_seed.py`，依赖 BTC 1H 和 4H 幅度回测的逐场结果。策略详情见 [BTC 1H 回测](../docs/kronos-btc-1h-magnitude-entry.md) 和 [BTC 4H 回测](../docs/kronos-btc-4h-magnitude-entry.md)。

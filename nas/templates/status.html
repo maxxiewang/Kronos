@@ -94,45 +94,48 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 @media(max-width:600px){main{padding:12px}.metric{font-size:20px}}
 </style></head>
 <body><main>
-<header><div><h1>Kronos · 4 小时模拟推理</h1><div class="muted">Binance 永续 → 三模型 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
+<header><div><h1>Kronos · BTC 1H / 4H 模拟推理</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
 <section class="summary" style="margin-top:20px">
 <div class="panel"><small>后台状态</small><div class="metric" id="worker">连接中</div><div class="muted" id="heartbeat"></div></div>
-<div class="panel"><small>已入场 / 结算</small><div class="metric" id="entries">—</div></div>
-<div class="panel"><small>提前退出策略毛盈亏</small><div class="metric" id="pnl">—</div></div>
-<div class="panel"><small>持有到结算对照</small><div class="metric" id="hold">—</div></div>
+<div class="panel"><small>BTC 1H · 固定幅度 0.20%</small><div class="metric" id="accuracy1">—</div><div class="muted" id="entries1">入场 / 结算 —</div></div>
+<div class="panel"><small>BTC 4H · 严格滚动</small><div class="metric" id="accuracy4">—</div><div class="muted" id="entries4">入场 / 结算 —</div></div>
 </section>
-<h2>当前市场及模型</h2><div class="panel table"><table><thead><tr><th>币种</th><th>状态</th><th>场次开盘</th><th>Mini</th><th>Small</th><th>Base</th><th>票数 / Q20</th><th>当轮门槛</th><th>一小时重估</th><th>说明</th><th>下次开盘</th></tr></thead><tbody id="current"></tbody></table></div>
-<header><h2>历史模拟记录</h2><select id="filter"><option value="">所有币种</option></select></header>
-<div class="panel table"><table><thead><tr><th>币种</th><th>开盘时间</th><th>信号</th><th>票数 / Q20</th><th>结果</th><th>参考卖价</th><th>估计结算价</th><th>判定</th><th>盈亏</th></tr></thead><tbody id="history"></tbody></table></div>
-<h2>各币种累计</h2><div class="panel table"><table><thead><tr><th>币种</th><th>运行场次</th><th>入场</th><th>已结算</th><th>提前退出</th><th>方向命中率</th><th>模拟毛盈亏</th><th>持有对照</th></tr></thead><tbody id="stats"></tbody></table></div>
-<p class="muted">固定 50¢ 模拟入场 · 1 份 / 场 · 未扣费用 · 时间由浏览器按本地时区显示。</p>
+<h2>当前场次及入场信号</h2><div class="panel table"><table><thead><tr><th>策略</th><th>状态</th><th>开盘时间</th><th>Mini</th><th>Small</th><th>Base</th><th>票数 / Q20</th><th>票数 / Q20 门槛</th><th>预测幅度</th><th>幅度门槛</th><th>判定</th><th>场次结束</th></tr></thead><tbody id="current"></tbody></table></div>
+<header><h2>历史模拟记录</h2><select id="filter"><option value="">所有策略</option><option value="BTC-1H">BTC 1H</option><option value="BTC-4H">BTC 4H</option></select></header>
+<div class="panel table"><table><thead><tr><th>策略</th><th>开盘时间</th><th>信号</th><th>票数 / Q20</th><th>预测幅度</th><th>幅度门槛</th><th>实际结果</th><th>判定</th><th>盈亏</th></tr></thead><tbody id="history"></tbody></table></div>
+<h2>各策略累计</h2><div class="panel table"><table><thead><tr><th>策略</th><th>运行场次</th><th>入场</th><th>出手率</th><th>已结算</th><th>命中</th><th>方向命中率</th><th>模拟毛盈亏</th></tr></thead><tbody id="stats"></tbody></table></div>
+<p class="muted">固定 50¢ 模拟入场 · 持有至各自场次结算 · 1 份 / 场 · 未扣费用 · 时间按浏览器本地时区显示。</p>
 </main><script>
 const $=id=>document.getElementById(id);
-const phases={running:"运行中",loading_models:"加载模型",model_error:"模型错误",waiting_worker:"等待后台",database_error:"数据库错误",calibrating:"WFO 校准",predicting:"正在推理",checking_market:"查询盘口",market_found:"已找到场次",waiting_market:"等待盘口",pending:"待推理",entered:"模拟持仓",early_exit:"已提前卖出",skipped:"已跳过",reestimating:"重新预测",settled:"已结算",skipped_settled:"跳过（已结束）",data_error:"接口异常"};
-const reason={opening_window_missed:"错过开盘窗口",opening_failed:"开盘推理失败",models_disagree:"三模型方向不一致",votes_below_threshold:"票数不足",q20_below_threshold:"幅度不足",passed:"通过筛选",sold:"提前退出",hold:"继续持有",insufficient_calibration:"退出校准样本不足",no_checkpoint_trade:"检查窗口无成交",checkpoint_window_missed:"错过重估窗口"};
+const keys=["BTC-1H","BTC-4H"];
+const phases={running:"运行中",loading_models:"加载模型",model_error:"模型错误",waiting_worker:"等待后台",database_error:"数据库错误",calibrating:"WFO 校准",predicting:"正在推理",checking_market:"查询场次",market_found:"已找到场次",waiting_market:"等待场次",pending:"待推理",entered:"模拟持仓",skipped:"已跳过",settled:"已结算",skipped_settled:"跳过（已结束）",data_error:"接口异常"};
+const reason={opening_window_missed:"错过开盘窗口",opening_failed:"开盘推理失败",models_disagree:"三模型方向不一致",votes_below_threshold:"票数不足",q20_below_threshold:"Q20 不足",magnitude_below_threshold:"预测幅度不足",calibration_no_eligible_gate:"无合格幅度门槛",calibration_window_missed:"校准尚未完成",passed:"通过筛选"};
 const direction=x=>x==="Up"?"涨":x==="Down"?"跌":"—";
 const fmt=(x,d=2)=>x==null?"—":Number(x).toFixed(d);
+const pct=x=>x==null?"—":fmt(x,3)+"%";
 const money=x=>x==null?"—":(x>0?"+":"")+"$"+Number(x).toFixed(2);
 const when=t=>t?new Date(t*1000).toLocaleString("zh-CN",{hour12:false}):"—";
 const row=(body,values)=>{const tr=document.createElement("tr");for(let v of values){const td=document.createElement("td");td.textContent=v??"—";tr.append(td)}body.append(tr)};
 const empty=body=>body.replaceChildren();
 const model=(r,n)=>r?.models?.[n]?direction(r.models[n].direction)+" "+r.models[n].up+"/"+r.models[n].down:"—";
+const gateText=g=>g?.votes==null?"—":g.votes+" / "+(g.q20==null?"不限":fmt(g.q20,2));
+const signalText=r=>r?.votes==null?"—":fmt(r.votes,0)+" / "+fmt(r.q20,3);
 let cached=null;
 function draw(data){cached=data;const worker=data.worker||{};const stale=(worker.heartbeat_age??0)>120;
  $("worker").textContent=stale?"心跳超时":(phases[worker.phase]||worker.phase||"等待后台");
  $("worker").className="metric "+(stale||worker.phase?.includes("error")?"bad":"accent");
- $("heartbeat").textContent=worker.error||("心跳 "+(worker.heartbeat_age??"—")+" 秒"+(worker.asset?" · "+worker.asset:""));
+ $("heartbeat").textContent=worker.error||("心跳 "+(worker.heartbeat_age??"—")+" 秒"+(worker.strategy?" · "+worker.strategy:""));
  $("updated").textContent="更新 "+when(data.now);
- const total=data.stats.reduce((a,r)=>({entries:a.entries+r.entries,settled:a.settled+r.settled,pnl:a.pnl+r.pnl,hold:a.hold+r.hold_pnl}),{entries:0,settled:0,pnl:0,hold:0});
- $("entries").textContent=total.entries+" / "+total.settled;$("pnl").textContent=money(total.pnl);$("hold").textContent=money(total.hold);
- for(const name of ["pnl","hold"]){const v=name==="pnl"?total.pnl:total.hold;$(name).className="metric "+(v>0?"positive":v<0?"negative":"")}
- const assets=worker.assets||Object.keys(data.assets);const select=$("filter");for(const a of assets)if(![...select.options].some(o=>o.value===a)){const option=document.createElement("option");option.value=a;option.textContent=a;select.append(option)}
- empty($("current"));for(const a of assets){const status=data.assets[a]||{};const r=data.rounds.find(r=>r.asset===a&&r.start<=data.now&&r.end>data.now);const g=data.gates[a]||{};
- const checkpoint=r?.checkpoint;const estimate=checkpoint?fmt(checkpoint.raw_probability*100,1)+"%"+(r.calibrated_probability!=null?" / "+fmt(r.calibrated_probability*100,1)+"%":""):"—";
+ for(const [index,key] of keys.entries()){
+   const s=data.stats.find(item=>item.strategy===key);const suffix=index===0?"1":"4";
+   $("accuracy"+suffix).textContent=s?.settled?fmt(100*s.hits/s.settled,2)+"%":"—";
+   $("entries"+suffix).textContent="入场 / 结算 "+(s?s.entries+" / "+s.settled:"—");
+ }
+ empty($("current"));for(const key of keys){const status=data.strategies[key]||{};const r=data.rounds.find(r=>r.strategy===key&&r.start<=data.now&&r.end>data.now);const g=r?.gate||data.gates[key]||{};
  const openingError=r?.reason==="opening_failed"?r.opening_last_error:null;
- row($("current"),[a,phases[status.phase]||status.phase||"等待",when(r?.start),...["mini","small","base"].map(n=>model(r,n)),r?fmt(r.votes,0)+" / "+fmt(r.q20,3):"—",g.votes==null?"—":g.votes+" / "+(g.q20==null?"不限":fmt(g.q20,2)),estimate,status.error||openingError||reason[r?.checkpoint_reason]||reason[r?.reason]||"—",when(status.next_open||r?.end)])}
- empty($("history"));for(const r of data.rounds.filter(r=>!select.value||r.asset===select.value))row($("history"),[r.asset,when(r.start),direction(r.direction),fmt(r.votes,0)+" / "+fmt(r.q20,3),direction(r.winner),fmt(r.checkpoint_reference?.price),fmt(r.calibrated_probability),reason[r.checkpoint_reason]||reason[r.reason]||phases[r.state],money(r.pnl)]);
- empty($("stats"));for(const s of data.stats)row($("stats"),[s.asset,s.rounds,s.entries,s.settled,s.exits,s.settled?fmt(100*s.hits/s.settled,2)+"%":"—",money(s.pnl),money(s.hold_pnl)]);
+ row($("current"),[key,phases[status.phase]||status.phase||"等待",when(r?.start),...["mini","small","base"].map(n=>model(r,n)),signalText(r),gateText(g),pct(r?.anchor_median_pct),pct(g.magnitude_pct),status.error||openingError||reason[r?.reason]||"—",when(r?.end||status.next_open)])}
+ empty($("history"));for(const r of data.rounds.filter(r=>!$("filter").value||r.strategy===$("filter").value))row($("history"),[r.strategy,when(r.start),direction(r.direction),signalText(r),pct(r.anchor_median_pct),pct(r.gate?.magnitude_pct),direction(r.winner),reason[r.reason]||phases[r.state],money(r.pnl)]);
+ empty($("stats"));for(const s of data.stats)row($("stats"),[s.strategy,s.rounds,s.entries,s.rounds?fmt(100*s.entries/s.rounds,2)+"%":"—",s.settled,s.hits,s.settled?fmt(100*s.hits/s.settled,2)+"%":"—",money(s.pnl)]);
 }
 async function refresh(){try{const res=await fetch("/api/status",{cache:"no-store"});draw(await res.json())}catch(e){$("worker").textContent="连接失败";$("heartbeat").textContent=String(e)}}
 $("filter").addEventListener("change",()=>{if(cached)draw(cached)});refresh();setInterval(refresh,5000);

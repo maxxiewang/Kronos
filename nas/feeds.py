@@ -2,14 +2,14 @@
 import json
 import pandas as pd
 import requests
+from nas.strategies import STRATEGIES
 
 
 GAMMA="https://gamma-api.polymarket.com"
 BINANCE="https://fapi.binance.com"
 BINANCE_FALLBACK="https://www.binance.com"
 CLOB="https://clob.polymarket.com"
-DATA="https://data-api.polymarket.com/v2"
-SERIES=dict(BTC=10331,ETH=10332,SOL=10333,DOGE=11331,XRP=10327,BNB=11332,HYPE=11333)
+SERIES={"BTC-1H":10114,"BTC-4H":10331}
 
 
 def epoch(value):
@@ -27,50 +27,72 @@ class Feeds:
         response.raise_for_status()
         return response.json()
 
-    def market_data(self, raw, asset):
+    def market_data(self, raw, strategy_key, event=None):
+        strategy=STRATEGIES[strategy_key]
         slug=raw["slug"]
-        prefix=f"{asset.lower()}-updown-4h-"
-        if not slug.startswith(prefix):
+        prefix=f"btc-updown-{strategy.interval}-"
+        timestamp_slug=slug.startswith(prefix)
+        legacy_hourly=strategy.hours==1 and slug.startswith("bitcoin-up-or-down-")
+        if not timestamp_slug and not legacy_hourly:
             raise ValueError(f"Unexpected market {slug}")
         sides=dict(zip(json.loads(raw["outcomes"]),json.loads(raw["clobTokenIds"])))
         if set(sides)!={"Up","Down"}:
             raise ValueError(f"Unexpected outcome tokens: {slug}")
-        start=int(slug.removeprefix(prefix))
+        reported_start=raw.get("eventStartTime") or (event or {}).get("startTime")
+        if legacy_hourly and not reported_start:
+            raise ValueError(f"{slug}: missing opening time")
+        start=epoch(reported_start) if reported_start else int(slug.removeprefix(prefix))
+        if timestamp_slug and int(slug.removeprefix(prefix))!=start:
+            raise ValueError(f"{slug}: opening metadata conflicts with slug")
+        if (event or {}).get("startTime") and epoch(event["startTime"])!=start:
+            raise ValueError(f"{slug}: event and market opening times differ")
         end=epoch(raw["endDate"])
-        if end-start!=14400:
-            raise ValueError(f"{slug} does not have a four-hour window")
-        return dict(slug=slug,asset=asset,start=start,end=end,condition=raw["conditionId"],
+        if (event or {}).get("endDate") and epoch(event["endDate"])!=end:
+            raise ValueError(f"{slug}: event and market ending times differ")
+        if end-start!=strategy.hours*3600 or start%3600:
+            raise ValueError(f"{slug} does not have an aligned {strategy.interval} window")
+        return dict(slug=slug,asset="BTC",strategy=strategy_key,start=start,end=end,condition=raw["conditionId"],
                     tokens=sides,resolution_source=raw.get("resolutionSource"),closed=bool(raw.get("closed")))
 
-    def current_market(self,asset,now):
-        params=dict(series_id=SERIES[asset],closed="any",limit=12,order="startTime",ascending="false",
+    def current_market(self,strategy_key,now):
+        strategy=STRATEGIES[strategy_key]
+        prefix=f"btc-updown-{strategy.interval}-"
+        params=dict(series_id=SERIES[strategy_key],closed="any",limit=12,order="startTime",ascending="false",
                     start_time_min=pd.Timestamp(now-5*3600,unit="s",tz="UTC").isoformat(),
                     start_time_max=pd.Timestamp(now+3600,unit="s",tz="UTC").isoformat())
         response=self.get(f"{GAMMA}/events/keyset",params)
+        candidates={}
         for event in response["events"]:
             for raw in event.get("markets",[]):
-                if not raw.get("slug","").startswith(f"{asset.lower()}-updown-4h-"):
+                slug=raw.get("slug","")
+                if not slug.startswith(prefix) and not (strategy.hours==1 and slug.startswith("bitcoin-up-or-down-")):
                     continue
-                market=self.market_data(raw,asset)
-                if market["start"]<=now<market["end"]:
-                    return market
-        # The slug is tied to its actual UTC opening. Probe the four possible hours.
+                market=self.market_data(raw,strategy_key,event)
+                if market["start"]<=now<market["end"] and not market["closed"]:
+                    candidates[slug]=market
+        if len(candidates)>1:
+            raise ValueError(f"{strategy_key}: multiple current markets for the same strategy")
+        if candidates:
+            return next(iter(candidates.values()))
+        # The timestamp slug is tied to the actual UTC opening, which can be shifted for BTC 4H.
         hour=now//3600*3600
-        for offset in range(4):
-            slug=f"{asset.lower()}-updown-4h-{hour-offset*3600}"
+        for offset in range(strategy.hours):
+            slug=f"{prefix}{hour-offset*3600}"
             try:
                 raw=self.get(f"{GAMMA}/markets/slug/{slug}")
             except requests.HTTPError as error:
                 if error.response.status_code==404:
                     continue
                 raise
-            market=self.market_data(raw,asset)
-            if market["start"]<=now<market["end"]:
+            market=self.market_data(raw,strategy_key)
+            if market["start"]<=now<market["end"] and not market["closed"]:
                 return market
         return None
 
     def result(self, round_):
         raw=self.get(f"{GAMMA}/markets/slug/{round_['slug']}")
+        if raw.get("conditionId")!=round_["condition"]:
+            raise ValueError("Market condition changed before settlement")
         if not raw.get("closed"):
             return None
         payouts=dict(zip(json.loads(raw["outcomes"]),map(float,json.loads(raw.get("outcomePrices") or "[]"))))
@@ -86,6 +108,19 @@ class Feeds:
         step=int(pd.Timedelta(interval).total_seconds())
         if end%step:
             raise ValueError(f"Unaligned Binance {interval} request")
+        if count>1500:
+            parts=[]
+            remaining=count
+            cursor=end
+            while remaining:
+                size=min(remaining,1500)
+                parts.append(self.candles(asset,interval,cursor,size))
+                remaining-=size
+                cursor-=step*size
+            frame=pd.concat(parts[::-1])
+            if len(frame)!=count or not frame.index.is_unique or not frame.index.to_series().diff().dropna().eq(pd.Timedelta(seconds=step)).all():
+                raise ValueError(f"{asset} {interval}: incomplete paginated candles")
+            return frame
         params=dict(symbol=asset+"USDT",interval=interval,limit=count,endTime=end*1000-1)
         errors=[]
         # Both hosts serve the same Binance USD-M futures kline endpoint.
@@ -123,37 +158,3 @@ class Feeds:
         bids=[float(row["price"]) for row in raw.get("bids",[])]
         asks=[float(row["price"]) for row in raw.get("asks",[])]
         return {"bid":max(bids) if bids else None,"ask":min(asks) if asks else None}
-
-    def checkpoint_price(self,round_,now):
-        begin=round_["start"]+3600
-        # Use the closing fill of the first fully elapsed minute with a trade.
-        through=min(begin+300,now//60*60)
-        if through<=begin:
-            return None
-        token=round_["tokens"][round_["direction"]]
-        params={"condition":round_["condition"],"taker_only":"true","limit":1000}
-        marks={}
-        cursor=None
-        for _ in range(100):
-            page=self.get(f"{DATA}/trades",params|({"cursor":cursor} if cursor else {}))
-            data=page["data"]
-            for fill in data:
-                stamp=int(fill["timestamp"])
-                if begin<=stamp<through and fill.get("token_id")==token:
-                    # API serves newest first; retain the first fill at the latest second.
-                    minute=stamp//60*60
-                    previous=marks.get(minute)
-                    if previous is None or stamp>previous[0]:
-                        marks[minute]=(stamp,float(fill["price"]))
-            next_cursor=page["pagination"].get("next_cursor")
-            if not next_cursor or (data and int(data[-1]["timestamp"])<begin):
-                break
-            if cursor==next_cursor:
-                raise RuntimeError("Repeated trade cursor")
-            cursor=next_cursor
-        else:
-            raise RuntimeError("Checkpoint trade page limit reached")
-        if marks:
-            minute=min(marks)
-            return {"price":marks[minute][1],"available_at":minute+60}
-        return None
