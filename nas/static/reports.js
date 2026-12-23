@@ -149,7 +149,8 @@ function renderHistory(data) {
         }
         const button = add(tr.cells[0], "button", "详情");
         button.setAttribute("aria-label", r.strategy + " " + when(r.start) + " 详情");
-        button.onclick = () => {
+        tr.classList.add("review-row");
+        tr.onclick = () => {
             empty($("detail"));
             report($("detail"), r.strategy, r, {});
             $("review").showModal();

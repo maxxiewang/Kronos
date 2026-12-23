@@ -114,6 +114,8 @@ button{cursor:pointer}
 button:hover{background:var(--control-hover)}
 button:disabled{opacity:.5;cursor:default;background:var(--surface)}
 .pagination{display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+#history tr.review-row{cursor:pointer}
+#history tr.review-row:hover,#history tr.review-row:focus-within{background:var(--control-hover)}
 .history-hit{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:6px;border-radius:50%;background:var(--positive);color:var(--surface);font-size:13px;font-weight:700;line-height:1;vertical-align:middle}
 input{width:108px}
 dialog.panel{color:var(--text);width:min(620px,94vw);max-height:90dvh}
@@ -163,7 +165,7 @@ dialog::backdrop{background:#060c16aa}
 <nav class="pagination" aria-label="历史记录分页"><span id="history-page" class="muted" aria-live="polite"></span><button id="history-prev" type="button" disabled>上一页</button><button id="history-next" type="button" disabled>下一页</button></nav></div>
 <h2>各策略累计</h2><div class="panel table"><table><thead><tr><th>策略</th><th>运行场次</th><th>入场</th><th>出手率</th><th>已结算</th><th>命中</th><th>方向命中率</th><th>模拟毛盈亏</th></tr></thead><tbody id="stats"></tbody></table></div>
 <p class="muted">固定 50¢ 模拟入场 · 持有至各自场次结算 · 1 份 / 场 · 未扣费用 · 时间按浏览器本地时区显示。</p>
-</main><script src="{{ url_for('static', filename='reports.js') }}"></script><script>
+</main><script src="{{ url_for('static', filename='reports.js', v=reports_version) }}"></script><script>
 const $=id=>document.getElementById(id);
 const keys=["BTC-1H","BTC-4H"];
 const phases={running:"运行中",loading_models:"加载模型",model_error:"模型错误",waiting_worker:"等待后台",database_error:"数据库错误",calibrating:"WFO 校准",predicting:"正在推理",checking_market:"查询场次",market_found:"已找到场次",waiting_market:"等待场次",pending:"待推理",entered:"模拟持仓",skipped:"已跳过",settled:"已结算",skipped_settled:"跳过（已结束）",data_error:"接口异常"};

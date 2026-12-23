@@ -1,8 +1,10 @@
 """Read-only status dashboard for the independent BTC 1H and BTC 4H strategies."""
+import hashlib
 import json
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 
 from flask import Flask,jsonify,render_template
 from nas.storage import DB_PATH
@@ -10,6 +12,7 @@ from nas.strategies import STRATEGIES
 
 app=Flask(__name__)
 KEYS=tuple(STRATEGIES)
+REPORTS_VERSION = hashlib.sha256((Path(app.static_folder) / "reports.js").read_bytes()).hexdigest()[:16]
 
 
 def compact(row):
@@ -55,7 +58,7 @@ def snapshot():
 @app.get("/")
 @app.get("/status")
 def page():
-    return render_template("status.html")
+    return render_template("status.html", reports_version=REPORTS_VERSION)
 
 
 @app.get("/api/status")
