@@ -94,6 +94,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .report,.guide,.trial{line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .report h3{margin:0;font-size:18px}
+.market-link{display:inline-block;margin-left:10px;font-size:13px;font-weight:500;color:var(--accent);text-underline-offset:3px}
+.market-link:hover,.market-link:focus-visible{color:var(--text)}
 .report header strong{color:var(--accent)}
 .report p,.guide p,.trial p{margin:8px 0}
 .report .line{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--border)}
@@ -143,6 +145,7 @@ dialog::backdrop{background:#060c16aa}
     .guide,.trial{margin-top:8px;padding-block:0}
     .report,.guide,.trial{line-height:1.5}
     .report h3{font-size:15px}
+    .market-link{font-size:12px;margin-left:6px;padding-block:4px}
     .report .muted{font-size:12px}
     .report p,.vote{margin:5px 0}
     .report .line{padding:4px 0;gap:6px}

@@ -10,7 +10,15 @@ function add(parent, tag, text, cls) {
 function report(box, key, r, status, fallback) {
     const gate = r?.gate || fallback;
     const top = add(box, "header");
-    add(top, "h3", key + (r?.direction ? " · 看" + direction(r.direction) : ""));
+    const heading = add(top, "h3", key + (r?.direction ? " · 看" + direction(r.direction) : ""));
+    const slug = r?.event_slug || r?.slug;
+    if (box.parentElement === $("current") && slug) {
+        const link = add(heading, "a", "Polymarket ↗", "market-link");
+        link.href = "https://polymarket.com/event/" + encodeURIComponent(slug);
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.setAttribute("aria-label", key + " 当前场次 · 在新标签页打开 Polymarket");
+    }
     const phase = r?.state || status.phase;
     add(top, "strong", phases[phase] || phase || "等待后台");
     add(box, "div", r ? when(r.start) + " 至 " + when(r.end) : "暂无当前场次", "muted");

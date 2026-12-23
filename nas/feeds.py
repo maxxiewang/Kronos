@@ -51,7 +51,8 @@ class Feeds:
             raise ValueError(f"{slug}: event and market ending times differ")
         if end-start!=strategy.hours*3600 or start%3600:
             raise ValueError(f"{slug} does not have an aligned {strategy.interval} window")
-        return dict(slug=slug,asset="BTC",strategy=strategy_key,start=start,end=end,condition=raw["conditionId"],
+        event_slug = (event or {}).get("slug") or slug
+        return dict(slug=slug,event_slug=event_slug,asset="BTC",strategy=strategy_key,start=start,end=end,condition=raw["conditionId"],
                     tokens=sides,resolution_source=raw.get("resolutionSource"),closed=bool(raw.get("closed")))
 
     def current_market(self,strategy_key,now):
