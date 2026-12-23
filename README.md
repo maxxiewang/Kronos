@@ -324,7 +324,9 @@ If you use Kronos in your research, we would appreciate a citation to our [paper
 ```
 
 ## 📜 License 
-This project is licensed under the [MIT License](./LICENSE).
+Kronos is licensed under the [MIT License](./LICENSE).
+
+The [BTC spot baseline](./docs/BTC现货原版基线.md) also uses [KiT](https://github.com/Luciferbobo/KiT/tree/a9657a95977086afab7ded1291c43d6ae1f70fda). The bundled KiT sources in [third_party/KiT](./third_party/KiT/) retain their [AGPL-3.0 license](./third_party/KiT/LICENSE).
 
 
 

@@ -46,6 +46,7 @@ Desktop.ini
 # Data files (large files)
 /data/
 /outputs/
+/third_party/KiT/results/
 *.feather
 *.parquet
 *.h5

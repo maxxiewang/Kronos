@@ -85,7 +85,13 @@ def generate_cached(model, tokenizer, x, stamp, uniforms):
     assert length+horizons <= 512
     ids = tokenizer.encode(x,half=True)
     first_emb = model.embedding(ids)+model.time_emb(stamp[:,:length])
-    contexts,prefix = prefill(model.transformer,first_emb)
+    if horizons == 1:
+        # One-step forecasts never decode a second token pair. No model KV cache is read.
+        contexts, prefix = first_emb, []
+        for block in model.transformer:
+            contexts = block(contexts)
+    else:
+        contexts,prefix = prefill(model.transformer,first_emb)
     contexts = model.norm(contexts)
     tail = [None]*len(prefix)
 

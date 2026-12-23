@@ -7,8 +7,8 @@ from scripts.compare_btc_1h_4h_mixed import SOURCE, load_market
 OUT = SOURCE / "btc-1h-4h-sessions-20251015-20261218"
 
 
-def prepare(hours):
-    market, options = load_market(hours)
+def prepare(hours, source=SOURCE):
+    market, options = load_market(hours, source)
     market["entry"] = options["fixed_0.200%" if hours == 1 else "rolling_10"]
     market["period"] = f"{hours}H"
     opened = market.decision_time_utc
@@ -29,7 +29,8 @@ def prepare(hours):
     market["weekend"] = local.dt.weekday >= 5
     market["week"] = (local.dt.normalize() - pd.to_timedelta(local.dt.weekday, unit="D")).dt.date
     market["pnl_usd"] = market.hit.astype(float).sub(.5).where(market.entry, 0)
-    assert (market.entry.sum(), market.pnl_usd.sum()) == {1: (623, 38.5), 4: (230, 23)}[hours]
+    if source == SOURCE:
+        assert (market.entry.sum(), market.pnl_usd.sum()) == {1: (623, 38.5), 4: (230, 23)}[hours]
     return market
 
 
@@ -69,19 +70,24 @@ def weekly_intervals(frame, key):
         yield dict(period=key, group=field, bucket=value, lower_pp=lower, upper_pp=upper)
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    one, four = prepare(1), prepare(4)
+def run(source, output):
+    output.mkdir(parents=True, exist_ok=True)
+    one, four = prepare(1, source), prepare(4, source)
     both = pd.concat([one, four]).sort_values("decision_time_utc")
-    both.loc[both.entry].to_csv(OUT / "entries.csv", index=False)
+    both.loc[both.entry].to_csv(output / "entries.csv", index=False)
     summaries, intervals = [], []
     for name, frame in [("1H", one), ("4H", four), ("both", both)]:
         summaries.extend(comparison(frame, name))
         intervals.extend(weekly_intervals(frame, name))
     summary = pd.DataFrame(summaries).round(3)
-    summary.to_csv(OUT / "summary.csv", index=False)
-    pd.DataFrame(intervals).round(3).to_csv(OUT / "weekly_intervals.csv", index=False)
+    summary.to_csv(output / "summary.csv", index=False)
+    pd.DataFrame(intervals).round(3).to_csv(output / "weekly_intervals.csv", index=False)
     print(summary.query("group=='exclude_1h' or (scope=='all' and group=='session')").to_string(index=False))
+    return both
+
+
+def main():
+    run(SOURCE, OUT)
 
 
 if __name__ == "__main__":

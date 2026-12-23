@@ -12,8 +12,8 @@ PREFIX = 'original_q20_plus_anchor_median_pct_'
 MIN_ACCURACY = .57
 
 
-def load_market(hours):
-    folder = SOURCE / f'btc-{hours}h-magnitude'
+def load_market(hours, source=SOURCE):
+    folder = source / f'btc-{hours}h-magnitude'
     header = pd.read_csv(folder / 'polymarket_decisions.csv', nrows=0)
     rolling = [column for column in header if column.startswith(PREFIX)]
     columns = ['market_slug', 'decision_time_utc', 'window_end_utc', 'actual', 'direction',
@@ -70,7 +70,7 @@ def summarize_leg(market, selected):
     early = selected & market.early
     early_count = int(early.sum())
     early_hits = int((early & market.hit).sum())
-    return dict(entries=count, hits=hits, accuracy=hits/count, early_entries=early_count,
+    return dict(entries=count, hits=hits, accuracy=hits/count if count else np.nan, early_entries=early_count,
                 early_hits=early_hits, late_entries=count-early_count, late_hits=hits-early_hits)
 
 
@@ -94,7 +94,7 @@ def combine(one, four, options_one, options_four):
         rows.append(dict(rule_1h=rule1, rule_4h=rule4,
                          entries_1h=a['entries'], hits_1h=a['hits'], accuracy_1h=a['accuracy'],
                          entries_4h=b['entries'], hits_4h=b['hits'], accuracy_4h=b['accuracy'],
-                         combined_entries=entries, combined_hits=hits, combined_accuracy=hits/entries,
+                         combined_entries=entries, combined_hits=hits, combined_accuracy=hits/entries if entries else np.nan,
                          combined_retention=entries/window_count, average_entries_per_day=entries/days,
                          average_entries_per_30d=30*entries/days,
                          early_entries=early_entries, early_hits=early_hits,
@@ -111,27 +111,33 @@ def combine(one, four, options_one, options_four):
     return pd.DataFrame(rows).sort_values(['combined_entries', 'combined_accuracy'], ascending=False)
 
 
-def main():
-    one, options_one = load_market(1)
-    four, options_four = load_market(4)
-    assert len(one) == 10260 and len(four) == 2537
+def run(source, output):
+    one, options_one = load_market(1, source)
+    four, options_four = load_market(4, source)
+    if source == SOURCE:
+        assert len(one) == 10260 and len(four) == 2537
     result = combine(one, four, options_one, options_four)
     eligible = result.loc[result.combined_accuracy.ge(MIN_ACCURACY)].copy()
     # With more trades always preferred at a given accuracy, retain the non-dominated choices.
     frontier = eligible.loc[eligible.combined_accuracy.gt(eligible.combined_accuracy.cummax().shift(fill_value=0))]
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    result.to_csv(OUTPUT / 'all_combinations.csv', index=False)
-    eligible.to_csv(OUTPUT / 'combined_ge_57.csv', index=False)
-    eligible.loc[eligible.both_legs_ge_57].to_csv(OUTPUT / 'both_legs_ge_57.csv', index=False)
+    output.mkdir(parents=True, exist_ok=True)
+    result.to_csv(output / 'all_combinations.csv', index=False)
+    eligible.to_csv(output / 'combined_ge_57.csv', index=False)
+    eligible.loc[eligible.both_legs_ge_57].to_csv(output / 'both_legs_ge_57.csv', index=False)
     eligible.loc[eligible.early_accuracy.ge(MIN_ACCURACY) & eligible.late_accuracy.ge(MIN_ACCURACY)].to_csv(
-        OUTPUT / 'both_periods_ge_57.csv', index=False)
-    frontier.to_csv(OUTPUT / 'frequency_accuracy_frontier.csv', index=False)
+        output / 'both_periods_ge_57.csv', index=False)
+    frontier.to_csv(output / 'frequency_accuracy_frontier.csv', index=False)
     columns = ['rule_1h', 'rule_4h', 'entries_1h', 'entries_4h', 'combined_entries', 'combined_hits',
                'combined_accuracy', 'average_entries_per_day', 'early_accuracy', 'late_accuracy',
                'overlapping_pairs', 'overlapping_opposite_direction_pairs']
     print(f'{len(result)} combinations; {len(eligible)} at least 57%; '
           f'{int(eligible.both_legs_ge_57.sum())} with both legs at least 57%.')
     print(eligible.head(20)[columns].round(4).to_string(index=False))
+    return result
+
+
+def main():
+    run(SOURCE, OUTPUT)
 
 
 if __name__ == '__main__':
