@@ -74,7 +74,7 @@ h2{font-size:16px;font-weight:600;margin:24px 0 12px}
 .accent{color:var(--accent)}
 .bad{color:var(--bad)}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
-.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:20px}
 .metric{font-size:24px;font-weight:650;margin-top:7px}
 .table{overflow-x:auto}
 .table table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
@@ -91,7 +91,6 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 .theme-toggle:hover{background:var(--control-hover)}
 .theme-toggle:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .theme-icon{font-size:18px;line-height:1}
-@media(max-width:600px){main{padding:12px}.metric{font-size:20px}}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .report,.guide,.trial{line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .report h3{margin:0;font-size:18px}
@@ -124,15 +123,45 @@ dialog::backdrop{background:#060c16aa}
 #comparison{padding:10px 0}
 #comparison article{background:var(--background);border-radius:8px;padding:12px}
 @media(max-width:850px){.pair{grid-template-columns:1fr}.vote{grid-template-columns:72px 1fr 120px;font-size:13px;gap:5px}.report{padding:12px}h1{font-size:21px}}
+@media(max-width:600px){
+    main{padding:10px;font-size:13px}
+    h1{font-size:18px;margin-bottom:4px}
+    h2{font-size:15px;margin:0}
+    main>header{gap:4px 8px;font-size:12px}
+    main>header:not(:first-child),main>h2{margin:14px 0 7px}
+    .header-actions{width:100%;justify-content:space-between;gap:4px}
+    .theme-toggle{border:0;background:transparent;padding:0 4px}
+    .panel{padding:10px;border-radius:9px}
+    .summary,.pair{gap:8px}
+    .summary{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:4px;font-size:12px;overflow-wrap:anywhere}
+    .summary small{font-size:12px}
+    .summary .panel{display:grid;grid-template-rows:1fr auto auto;padding:8px}
+    .metric{font-size:20px;margin:3px 0}
+    .summary .panel:first-child{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+    #worker{font-size:14px;margin:0}
+    #heartbeat{margin-left:auto}
+    .guide,.trial{margin-top:8px;padding-block:0}
+    .report,.guide,.trial{line-height:1.5}
+    .report h3{font-size:15px}
+    .report .muted{font-size:12px}
+    .report p,.vote{margin:5px 0}
+    .report .line{padding:4px 0;gap:6px}
+    .report .line span:first-child{flex-shrink:0}
+    .vote{grid-template-columns:60px 1fr 110px;font-size:12px}
+    .table{padding:0}
+    th,td{padding:6px 8px}
+    .pagination{margin-top:8px;gap:6px;font-size:12px}
+    .pagination button{padding-inline:8px}
+}
 </style></head>
 <body><main>
 <header><div><h1>Kronos · BTC 1H / 4H 模拟推理</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
-<section class="summary" style="margin-top:20px">
+<section class="summary">
 <div class="panel"><small>后台状态</small><div class="metric" id="worker">连接中</div><div class="muted" id="heartbeat"></div></div>
 <div class="panel"><small>1H 命中率 · 固定幅度 0.20%</small><div class="metric" id="accuracy1">—</div><div class="muted" id="entries1">入场 / 结算 —</div></div>
 <div class="panel"><small>4H 命中率 · 滚动幅度</small><div class="metric" id="accuracy4">—</div><div class="muted" id="entries4">入场 / 结算 —</div></div>
 </section>
-<details class="panel guide" open>
+<details class="panel guide">
 <summary>初次使用 · 从 240 根 K 线到一次入场</summary>
 <div class="pair">
 <article><b>01　模型看到了什么？</b>
@@ -167,6 +196,7 @@ dialog::backdrop{background:#060c16aa}
 <p class="muted">固定 50¢ 模拟入场 · 持有至各自场次结算 · 1 份 / 场 · 未扣费用 · 时间按浏览器本地时区显示。</p>
 </main><script src="{{ url_for('static', filename='reports.js', v=reports_version) }}"></script><script>
 const $=id=>document.getElementById(id);
+document.querySelector(".guide").open = !window.matchMedia("(max-width:600px)").matches;
 const keys=["BTC-1H","BTC-4H"];
 const phases={running:"运行中",loading_models:"加载模型",model_error:"模型错误",waiting_worker:"等待后台",database_error:"数据库错误",calibrating:"WFO 校准",predicting:"正在推理",checking_market:"查询场次",market_found:"已找到场次",waiting_market:"等待场次",pending:"待推理",entered:"模拟持仓",skipped:"已跳过",settled:"已结算",skipped_settled:"跳过（已结束）",data_error:"接口异常"};
 const reason={opening_window_missed:"错过开盘窗口",opening_failed:"开盘推理失败",models_disagree:"三模型方向不一致",votes_below_threshold:"票数不足",q20_below_threshold:"Q20 不足",magnitude_below_threshold:"预测幅度不足",calibration_no_eligible_gate:"无合格幅度门槛",calibration_window_missed:"校准尚未完成",passed:"通过筛选"};
