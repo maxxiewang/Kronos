@@ -124,8 +124,8 @@ function renderHistory(data) {
     const pageCount = Math.max(1, Math.ceil(records.length / historyPageSize));
     historyPage = Math.max(1, Math.min(historyPage, pageCount));
     const pageLabel = records.length
-        ? `共 ${records.length} 条 · 第 ${historyPage} / ${pageCount} 页`
-        : "共 0 条";
+        ? `共 ${records.length} 条 · 每页 ${historyPageSize} 条 · 第 ${historyPage} / ${pageCount} 页`
+        : `共 0 条 · 每页 ${historyPageSize} 条`;
     if ($("history-page").textContent !== pageLabel) $("history-page").textContent = pageLabel;
     $("history-prev").disabled = historyPage === 1;
     $("history-next").disabled = historyPage === pageCount;
@@ -142,7 +142,7 @@ function renderHistory(data) {
             pct(r.anchor_median_pct), pct(r.gate?.magnitude_pct), direction(r.winner),
             reason[r.reason] || phases[r.state], money(r.pnl)]);
         if (["Up", "Down"].includes(r.winner) && r.direction === r.winner) {
-            const hit = add(tr.cells[7], "span", "✓", "history-hit");
+            const hit = add(tr.cells[3], "span", "✓", "history-hit");
             hit.title = "方向命中";
             hit.setAttribute("role", "img");
             hit.setAttribute("aria-label", "方向命中");
