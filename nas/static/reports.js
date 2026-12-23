@@ -111,18 +111,42 @@ function renderReports(data) {
         report(add($("current"), "article", null, "panel report"), key, r, data.strategies[key] || {}, data.gates[key]);
     }
     compareTrial();
+    renderHistory(data);
+}
+
+const historyPageSize = 20;
+let historyPage = 1;
+
+function renderHistory(data) {
     const history = $("history");
-    const records = data.rounds.filter(r => !$("filter").value || r.strategy === $("filter").value);
+    const strategy = $("filter").value;
+    const records = data.rounds.filter(r => !strategy || r.strategy === strategy);
+    const pageCount = Math.max(1, Math.ceil(records.length / historyPageSize));
+    historyPage = Math.max(1, Math.min(historyPage, pageCount));
+    const pageLabel = records.length
+        ? `共 ${records.length} 条 · 第 ${historyPage} / ${pageCount} 页`
+        : "共 0 条";
+    if ($("history-page").textContent !== pageLabel) $("history-page").textContent = pageLabel;
+    $("history-prev").disabled = historyPage === 1;
+    $("history-next").disabled = historyPage === pageCount;
+    const offset = (historyPage - 1) * historyPageSize;
+    const visible = records.slice(offset, offset + historyPageSize);
     // Preserve focused buttons during polling.
-    const signature = JSON.stringify(records);
-    if (signature === renderReports.last) return;
-    renderReports.last = signature;
+    const signature = JSON.stringify(visible);
+    if (signature === renderHistory.last) return;
+    renderHistory.last = signature;
     empty(history);
     if (!records.length) add(add(history, "tr"), "td", "暂无模拟记录", "muted").colSpan = 10;
-    for (const r of records) {
+    for (const r of visible) {
         const tr = row(history, ["", r.strategy, when(r.start), direction(r.direction), signalText(r),
             pct(r.anchor_median_pct), pct(r.gate?.magnitude_pct), direction(r.winner),
             reason[r.reason] || phases[r.state], money(r.pnl)]);
+        if (["Up", "Down"].includes(r.winner) && r.direction === r.winner) {
+            const hit = add(tr.cells[7], "span", "✓", "history-hit");
+            hit.title = "方向命中";
+            hit.setAttribute("role", "img");
+            hit.setAttribute("aria-label", "方向命中");
+        }
         const button = add(tr.cells[0], "button", "详情");
         button.setAttribute("aria-label", r.strategy + " " + when(r.start) + " 详情");
         button.onclick = () => {
