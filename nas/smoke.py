@@ -123,6 +123,21 @@ def main():
     directory=Path("outputs/nas-smoke")
     directory.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=directory) as temporary:
+        store=Store(Path(temporary)/"skipped.sqlite3")
+        worker=Worker(store,TestFeeds(),TestModels(),SEEDS)
+        raw=dict(timestamp=str(OPEN*1000),min_order_size="5",bids=[],
+                 asks=[dict(price=".55",size="8"),dict(price=".51",size="2")])
+        feeds=Feeds()
+        with patch.object(feeds,"get",return_value=raw), patch.object(worker.feeds,"book",side_effect=feeds.book) as book, patch("nas.worker.entry_reason",return_value="models_disagree"):
+            tick(worker,OPEN+10)
+            assert book.call_count==2
+        for key,market in MARKETS.items():
+            skipped=store.round(market["slug"],key)
+            assert not skipped["entered"] and "entry_price" not in skipped
+            assert skipped["entry_book"]["asks"]==[[.51,2],[.55,8]]
+            assert skipped["entry_book"]["ask"]==.51 and skipped["entry_book"]["bid"] is None
+        store.connection.close()
+    with TemporaryDirectory(dir=directory) as temporary:
         path=Path(temporary)/"test.sqlite3"
         store=Store(path)
         # A previous BTC 4H record must not block or inflate the new strategy.

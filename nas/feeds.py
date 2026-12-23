@@ -1,5 +1,7 @@
 """Public data clients. Requests honors the container HTTP(S)_PROXY environment."""
 import json
+import math
+import time
 import pandas as pd
 import requests
 from nas.strategies import STRATEGIES
@@ -156,6 +158,16 @@ class Feeds:
 
     def book(self,token):
         raw=self.get(f"{CLOB}/book",{"token_id":token})
-        bids=[float(row["price"]) for row in raw.get("bids",[])]
-        asks=[float(row["price"]) for row in raw.get("asks",[])]
-        return {"bid":max(bids) if bids else None,"ask":min(asks) if asks else None}
+        def levels(side):
+            result=[]
+            for row in raw[side]:
+                price,size=float(row["price"]),float(row["size"])
+                if not (0<price<1 and math.isfinite(size) and size>0):
+                    raise ValueError("Invalid CLOB price or size")
+                result.append((price,size))
+            return sorted(result)
+
+        bids,asks=levels("bids"),levels("asks")
+        return dict(bid=bids[-1][0] if bids else None,ask=asks[0][0] if asks else None,
+                    asks=asks,fetched_at=time.time(),timestamp=int(raw["timestamp"])/1000,
+                    min_size=float(raw["min_order_size"]))

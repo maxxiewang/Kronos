@@ -7,24 +7,88 @@ function add(parent, tag, text, cls) {
     return el;
 }
 
+// BUY notional in dollars. The feed stores ascending [price, shares] pairs.
+function sweep(asks, budget, cap) {
+    let spent = 0, shares = 0, worst = null;
+    for (const [price, size] of asks) {
+        if (price > cap || budget - spent < 1e-9) break;
+        const take = Math.min(size, (budget - spent) / price);
+        spent += take * price;
+        shares += take;
+        worst = price;
+    }
+    return {spent, shares, worst, average: shares ? spent / shares : null};
+}
+
+function showQuote(box, r) {
+    const book = r.entry_book;
+    const panel = add(box, "section", null, "quote");
+    const header = add(panel, "header");
+    add(header, "strong", "信号盘口 · 买" + direction(r.direction));
+    if (!book) {
+        add(panel, "div", r.entry_book_error ? "盘口拉取失败，无法估价" : "本场未记录盘口，无法估价", "muted");
+        return;
+    }
+    if (book.fetched_at) add(header, "small", "拉取 " + when(book.fetched_at));
+    const grid = add(panel, "div", null, "quote-grid");
+    function metric(label, price) {
+        const cell = add(grid, "div");
+        add(cell, "small", label);
+        add(cell, "b", price == null ? "—" : fmt(price * 100, 2) + "¢");
+    }
+    metric("买一", book.bid);
+    metric("卖一", book.ask);
+    const amount = $("budget").valueAsNumber;
+    const cap = $("cap").value === "" ? 1 : $("cap").valueAsNumber / 100;
+    const valid = amount > 0 && $("budget").validity.valid && $("cap").validity.valid;
+    const fill = valid && book.asks ? sweep(book.asks, amount, cap) : null;
+    metric("FAK 预估均价", fill?.average);
+    if (!book.asks) {
+        add(panel, "div", "旧记录没有卖盘深度，无法推算成交均价。", "muted");
+        return;
+    }
+    if (!valid) {
+        add(panel, "div", "请输入有效金额和最高买价。", "bad");
+        return;
+    }
+    const partial = amount - fill.spent > 1e-9;
+    const label = !fill.shares ? (book.asks.length ? "超出限价" : "暂无卖单") :
+        partial ? "部分成交" : "全部成交";
+    add(panel, "div", "试算 $" + fmt(amount) + " · " + (cap === 1 ? "不限价" : "限价 " + fmt(cap*100,1) + "¢") +
+        " · " + label + " · " + fmt(fill.shares, 3) + " 份" +
+        (fill.shares ? " · 最贵一档 " + fmt(fill.worst * 100, 2) + "¢" : "") +
+        (partial ? " · 未用 $" + fmt(amount-fill.spent) : ""));
+    add(panel, "small", "盘口时间 " + when(book.timestamp) +
+        (r.signal_at ? " · 信号后 " + fmt(book.fetched_at-r.signal_at,1) + " 秒拉取" : "") +
+        (fill.shares && fill.shares < book.min_size ? " · 低于盘口最小单量 " + book.min_size + " 份" : ""));
+}
+
+function marketLink(parent, r, compact = false) {
+    const slug = r?.event_slug || r?.slug;
+    if (!slug) return;
+    const link = add(parent, "a", compact ? "市场 ↗" : "打开 Polymarket 场次 ↗", "market-link");
+    link.href = "https://polymarket.com/event/" + encodeURIComponent(slug);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.setAttribute("aria-label", r.strategy + " " + when(r.start) + " · 在新标签页打开 Polymarket");
+    link.addEventListener("click", event => event.stopPropagation());
+}
+
 function report(box, key, r, status, fallback) {
     const gate = r?.gate || fallback;
     const top = add(box, "header");
-    const heading = add(top, "h3", key + (r?.direction ? " · 看" + direction(r.direction) : ""));
-    const slug = r?.event_slug || r?.slug;
-    if (box.parentElement === $("current") && slug) {
-        const link = add(heading, "a", "Polymarket ↗", "market-link");
-        link.href = "https://polymarket.com/event/" + encodeURIComponent(slug);
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.setAttribute("aria-label", key + " 当前场次 · 在新标签页打开 Polymarket");
-    }
+    add(top, "h3", key + (r?.direction ? " · 看" + direction(r.direction) : ""));
+    marketLink(top, r);
     const phase = r?.state || status.phase;
-    add(top, "strong", phases[phase] || phase || "等待后台");
+    box.dataset.action = ["entered","settled"].includes(phase) ? "entered" :
+        ["skipped","skipped_settled"].includes(phase) ? "skipped" : "";
+    add(top, "strong", phase === "entered" ? "已入场 · 模拟持仓" :
+        phase === "settled" ? "已入场 · 已结算" : phases[phase] || phase || "等待后台", "decision");
     add(box, "div", r ? when(r.start) + " 至 " + when(r.end) : "暂无当前场次", "muted");
     const error = status.error || (r?.reason === "opening_failed" && r.opening_last_error);
     if (error) add(box, "p", error, "bad");
-    if (r?.reason) add(box, "p", "判定 · " + (reason[r.reason] || r.reason), "accent");
+    if (r?.reason) add(box, "p", "判定 · " + (reason[r.reason] || r.reason), "decision");
+    if (r?.direction) showQuote(box, r);
     if (r?.winner) add(box, "p", "官方结果 · " + direction(r.winner) +
         (r.direction ? (r.direction === r.winner ? " · 方向命中" : " · 方向未中") : "") +
         (r.entered ? " · " + money(r.pnl) : " · 未入场"));
@@ -157,6 +221,7 @@ function renderHistory(data) {
         }
         const button = add(tr.cells[0], "button", "详情");
         button.setAttribute("aria-label", r.strategy + " " + when(r.start) + " 详情");
+        marketLink(tr.cells[0], r, true);
         tr.classList.add("review-row");
         tr.onclick = () => {
             empty($("detail"));

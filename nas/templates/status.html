@@ -94,9 +94,21 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .report,.guide,.trial{line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .report h3{margin:0;font-size:18px}
-.market-link{display:inline-block;margin-left:10px;font-size:13px;font-weight:500;color:var(--accent);text-underline-offset:3px}
+.market-link{display:inline-flex;align-items:center;justify-content:center;min-height:44px;font-size:13px;font-weight:500;color:var(--accent);text-underline-offset:3px}
+.report>header .market-link{margin-right:auto}
+#history .market-link{margin-left:8px;min-width:44px}
 .market-link:hover,.market-link:focus-visible{color:var(--text)}
-.report header strong{color:var(--accent)}
+[data-action="entered"]{--decision:var(--positive)}
+[data-action="skipped"]{--decision:#ffbf69}
+:root[data-theme="light"] [data-action="skipped"]{--decision:#945006}
+.decision{color:var(--decision,var(--muted))}
+strong.decision{background:color-mix(in srgb,currentColor 11%,transparent);padding:3px 10px;border-radius:20px}
+.quote{background:var(--background);border-radius:9px;margin:10px 0;padding:12px}
+.quote-grid{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:6px;margin:6px 0}
+.quote-grid b{display:block;font-size:17px}
+.quote-grid div:last-child b{color:var(--accent)}
+.fak{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:12px}
+.fak input{width:88px;min-height:38px;padding:4px 8px}
 .report p,.guide p,.trial p{margin:8px 0}
 .report .line{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--border)}
 .report .line span:last-child{text-align:right}
@@ -145,7 +157,17 @@ dialog::backdrop{background:#060c16aa}
     .guide,.trial{margin-top:8px;padding-block:0}
     .report,.guide,.trial{line-height:1.5}
     .report h3{font-size:15px}
-    .market-link{font-size:12px;margin-left:6px;padding-block:4px}
+    .report>header{gap:6px}
+    .report>header .market-link{order:3;width:100%;border:1px solid var(--border);background:var(--background);border-radius:8px;text-decoration:none;font-weight:600;margin-bottom:5px}
+    .fak{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px}
+    .fak strong,.fak .muted{grid-column:1/-1}
+    .fak input{display:block;margin-top:4px;width:100%;min-height:44px;font-size:16px}
+    .fak .muted,.quote small{font-size:12px;line-height:1.5}
+    .quote{padding:9px}
+    .quote header{gap:2px 8px}
+    .quote-grid{grid-template-columns:1fr 1fr 1.35fr;gap:2px}
+    .quote-grid b{font-size:15px}
+    #history button{min-height:44px}
     .report .muted{font-size:12px}
     .report p,.vote{margin:5px 0}
     .report .line{padding:4px 0;gap:6px}
@@ -181,6 +203,12 @@ dialog::backdrop{background:#060c16aa}
 <p>校准只更新筛选规则，模型权重保持不变。校准命中率用于选参数，页面累计命中率只算已入场且经 Polymarket 官方结算的记录。两者样本和结果来源不同。</p>
 </details></details>
 <header><h2>当前场次及入场信号</h2><span class="muted">每 5 秒更新 · 浏览器本地时间</span></header>
+<div class="fak">
+<strong>FAK 买入试算</strong>
+<label>金额（美元） <input type="number" id="budget" min="0.01" step="0.01" value="10"></label>
+<label>最高买价（¢） <input type="number" id="cap" min="0.1" max="100" step="0.1" placeholder="不限"></label>
+<span class="muted">按信号快照从低到高扫卖盘，余款取消。未计手续费与撮合延迟，模拟盈亏仍按 50¢ 计算。</span>
+</div>
 <section class="pair" id="current"></section>
 <details class="panel trial">
 <summary>幅度门槛试算 · 用近期结果比较出手率与命中率</summary>
@@ -193,7 +221,7 @@ dialog::backdrop{background:#060c16aa}
 </details>
 <dialog class="panel" id="review" aria-labelledby="reviewTitle"><header><strong id="reviewTitle">场次复盘</strong><form method="dialog"><button>关闭</button></form></header><div class="report" id="detail"></div></dialog>
 <header><h2>历史模拟记录</h2><select id="filter" aria-label="历史策略"><option value="">所有策略</option><option value="BTC-1H">BTC 1H</option><option value="BTC-4H">BTC 4H</option></select></header>
-<div class="panel"><div class="table"><table><thead><tr><th>复盘</th><th>策略</th><th>开盘时间</th><th>信号</th><th>票数 / Q20</th><th>预测幅度</th><th>幅度门槛</th><th>实际结果</th><th>判定</th><th>盈亏</th></tr></thead><tbody id="history"></tbody></table></div>
+<div class="panel"><div class="table"><table><thead><tr><th>复盘 / 跳转</th><th>策略</th><th>开盘时间</th><th>信号</th><th>票数 / Q20</th><th>预测幅度</th><th>幅度门槛</th><th>实际结果</th><th>判定</th><th>盈亏</th></tr></thead><tbody id="history"></tbody></table></div>
 <nav class="pagination" aria-label="历史记录分页"><span id="history-page" class="muted" aria-live="polite"></span><button id="history-prev" type="button" disabled>上一页</button><button id="history-next" type="button" disabled>下一页</button></nav></div>
 <h2>各策略累计</h2><div class="panel table"><table><thead><tr><th>策略</th><th>运行场次</th><th>入场</th><th>出手率</th><th>已结算</th><th>命中</th><th>方向命中率</th><th>模拟毛盈亏</th></tr></thead><tbody id="stats"></tbody></table></div>
 <p class="muted">固定 50¢ 模拟入场 · 持有至各自场次结算 · 1 份 / 场 · 未扣费用 · 时间按浏览器本地时区显示。</p>
@@ -236,5 +264,6 @@ $("review").addEventListener("click",event=>{
     const {left,right,top,bottom}=dialog.getBoundingClientRect();
     if(event.clientX<left||event.clientX>right||event.clientY<top||event.clientY>bottom)dialog.close();
 });
+for(const id of ["budget","cap"]) $(id).oninput=()=>{if(cached) renderReports(cached)};
 refresh();setInterval(refresh,5000);
 </script></body></html>

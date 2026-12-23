@@ -134,10 +134,11 @@ class Worker:
         round_["opening_delay_seconds"]=round_["signal_at"]-round_["start"]
         if passed:
             round_["entry_price"]=.5
-            try:
-                round_["entry_book"]=self.feeds.book(round_["tokens"][signal["direction"]])
-            except Exception as error:
-                round_["entry_book_error"]=str(error)
+        # Snapshot the predicted outcome even when the strategy skips.
+        try:
+            round_["entry_book"]=self.feeds.book(round_["tokens"][signal["direction"]])
+        except Exception as error:
+            round_["entry_book_error"]=str(error)
         self.store.save_round(round_)
         LOG.info("%s %s %s votes=%s q20=%.4f amplitude=%.4f%%",key,round_["slug"],round_["state"],
                  round_["votes"],round_["q20"],round_["anchor_median_pct"])
