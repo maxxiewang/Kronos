@@ -1,4 +1,4 @@
-"""BTC perpetual features. Every series ends at the Polymarket opening boundary."""
+"""BTC perpetual features. Every series ends at the requested market opening boundary."""
 import logging
 import math
 

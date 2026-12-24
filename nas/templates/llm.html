@@ -47,7 +47,7 @@ tbody tr:hover{background:var(--control-hover)}
 </style>
 <header>
   <div><h1>BTC 方向预测 · 模型对比</h1>
-    <div class="muted">1H / 4H　独立判断 · Polymarket 官方结算 · 仅模拟</div>
+    <div class="muted">1H / 4H　独立判断 · Polymarket / Predict.fun 分场结算 · 仅模拟</div>
   </div>
   <div class="header-actions">
     <span class="muted">Worker · {{ phase }}</span>
@@ -68,7 +68,7 @@ tbody tr:hover{background:var(--control-hover)}
 </select>
 {% endmacro %}
 <form class="filters" id="filters" action="{{ url_for('llm_page') }}">
-{{ selector('period','预测周期',period,[('','全部周期'),('BTC-1H','BTC 1H'),('BTC-4H','BTC 4H')]) }}
+{{ selector('period','预测周期',period,[('','全部周期'),('BTC-1H','Polymarket · BTC 1H'),('BTC-4H','Polymarket · BTC 4H'),('PREDICT-BTC-4H','Predict.fun · BTC 4H')]) }}
 {{ selector('days','开盘时间',days,[('','全部时间'),('1','近 24 小时'),('7','近 7 天'),('30','近 30 天')]) }}
 <select name="version" aria-label="输入版本" onchange="this.form.submit()">
 <option value="">所有版本</option>{% for v in versions %}<option {{ 'selected' if v==version }}>{{ v }}</option>{% endfor %}
@@ -81,12 +81,14 @@ tbody tr:hover{background:var(--control-hover)}
 {% endfor %}
 </div>
 <details class="panel guide">
-<summary>Polymarket 怎么判涨跌？　模型出手和模拟盈亏怎么算？</summary>
-<p>当前 BTC 1H / 4H 场次比较 Chainlink BTC/USD 的起止 60 秒时间加权均价（TWAP）。终值 ≥ 起始值判涨，低于起始值判跌。具体以每场规则原文为准。Binance 永续 K 线仅供模型分析。</p>
-<p>按场次核对 condition ID。仅在市场关闭且涨跌两侧兑付为 1 / 0 或 0 / 1 时确认结果。到期未确认的继续等待。参考价缺失时不自行补价或判胜负。</p>
+<summary>两家市场怎么判涨跌？　模型出手和模拟盈亏怎么算？</summary>
+<p>Polymarket BTC 1H / 4H 场次比较 Chainlink BTC/USD 的起止 60 秒时间加权均价（TWAP）。终值 ≥ 起始值判涨，低于起始值判跌。具体以每场规则原文为准。Binance 永续 K 线仅供模型分析。</p>
+<p>Polymarket 按场次核对 condition ID。仅在市场关闭且涨跌两侧兑付为 1 / 0 或 0 / 1 时确认结果。到期未确认的继续等待。参考价缺失时不自行补价或判胜负。</p>
+<p>Predict.fun BTC 4H 按 UTC 00、04、08、12、16、20 时开盘，比较 Atlas BTC/USDT 起止价，持平判涨。按市场 ID 和平台公布的胜方结算。两家各自从开盘点向前聚合行情，独立统计。Predict.fun 盘口需要单独的 API 密钥。</p>
 <p>各模型独立出手，不使用 Kronos 投票或 Q20 门槛。固定价模拟沿用 Kronos 的 50¢ 成本，每场每个出手模型买 1 份，命中净增 $0.50，未中净减 $0.50。放弃、异常、待结算不计盈亏。</p>
 <p>模型返回时间不同，卖盘快照也不同。下方 FAK 试算按各自快照逐档买入，余款取消，仅用于查看价格和深度影响。两种模拟均未计手续费与撮合延迟，不实际下单。</p>
 </details>
+{% macro label(period) %}{{ 'Predict.fun · BTC 4H' if period=='PREDICT-BTC-4H' else 'Polymarket · ' ~ period }}{% endmacro %}
 {% macro results(rows, band=false) %}
 <div class="panel table"><table>
 <thead><tr><th>模型</th><th>周期 / 版本</th><th>出手命中率</th>
@@ -94,7 +96,7 @@ tbody tr:hover{background:var(--control-hover)}
 <th>出手率</th><th>涨 / 跌 / 放弃</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th>
 <th>50¢ 盈亏 ($)</th>{% if not band %}<th>最长连弃</th><th>平均耗时</th>{% endif %}<th>异常 / 总数</th></tr></thead>
 <tbody>{% for s in rows %}
-<tr><td><b>{{ s.model }}</b></td><td>{{ s.period }}<br><small>{{ s.version }}{% if band %} · {{ ['低','中','高'][s.band] }}波动{% endif %}</small></td>
+<tr><td><b>{{ s.model }}</b></td><td>{{ label(s.period) }}<br><small>{{ s.version }}{% if band %} · {{ ['低','中','高'][s.band] }}波动{% endif %}</small></td>
 <td><b>{{ rate(s.hits,s.settled) }}</b>{% if s.settled %}<div class="hitbar"><div style="width:{{ 100*s.hits/s.settled }}%"></div></div>{% endif %}</td>
 {% if not band %}<td>{{ rate(s.common_hits,s.common_n) }}</td>{% endif %}
 <td>{{ rate(s.ups+s.downs,s.valid) }}</td><td>{{ s.ups }} / {{ s.downs }} / {{ s.skips }}</td>
@@ -132,9 +134,10 @@ tbody tr:hover{background:var(--control-hover)}
 {% endmacro %}
 {% for g in games %}
 {% set info=g.info %}
+{% set pf=g.period=="PREDICT-BTC-4H" %}
 <details class="panel game">
 <summary><span class="turn-grid" style="--n:{{ g.models|length }}">
-<span>{{ g.period }}　<small>{{ moment(g.start) }} · {{ g.version }}</small></span>
+<span>{{ label(g.period) }}　<small>{{ moment(g.start) }} · {{ g.version }}</small></span>
 {% for r in g.models %}<span><small>{{ r.model }}</small>{{ decision(r,g.winner) }}</span>{% endfor %}
 <span><small>官方结果</small>{{ side.get(g.winner,'待结算') }}</span>
 </span></summary>
@@ -143,7 +146,8 @@ tbody tr:hover{background:var(--control-hover)}
 {% for name,key in [('开盘参考价','priceToBeat'),('终值','finalPrice')] %}
 <span>{{ name }}　<b>{{ '${:,.5f}'.format(info[key]) if info.get(key) else '—' }}</b></span>
 {% endfor %}
-<a target="_blank" rel="noopener noreferrer" href="https://polymarket.com/event/{{ info.event_slug or g.slug }}">Polymarket ↗</a>
+{% if pf %}<a target="_blank" rel="noopener noreferrer" href="https://predict.fun/market/{{ info.event_slug }}">Predict.fun ↗</a>
+{% else %}<a target="_blank" rel="noopener noreferrer" href="https://polymarket.com/event/{{ info.event_slug or g.slug }}">Polymarket ↗</a>{% endif %}
 </div>
 <div class="columns">
 {% for r in g.models %}
@@ -169,9 +173,9 @@ tbody tr:hover{background:var(--control-hover)}
 {% endfor %}
 </div>
 <details><summary>市场规则与结算来源</summary>
-<p>{{ info.rules or '未保存该场规则，请查看 Polymarket 原场次。' }}</p>
-<p class="notes">来源　{{ info.resolution_source or '—' }}<br>Condition ID　{{ info.condition or '—' }}<br>{{ g.slug }}</p></details>
-{% if g.input %}<details><summary>同场共享输入 · 行情与指标</summary><pre>{{ g.input }}</pre></details>{% endif %}
+<p>{{ info.rules or '未保存该场规则，请查看平台原场次。' }}</p>
+<p class="notes">来源　{{ info.resolution_source or '—' }}<br>{% if pf %}Market ID　{{ info.market_id }}{% else %}Condition ID　{{ info.condition or '—' }}{% endif %}<br>{{ g.slug }}</p></details>
+{% if g.input %}<details><summary>同场共享输入 · 行情与指标</summary>{% if g.period!='BTC-1H' %}<p class="notes">最后一根 4H K 线　{{ moment(g.start-14400) }} 至 {{ moment(g.start) }}（不含本场）</p>{% endif %}<pre>{{ g.input }}</pre></details>{% endif %}
 </details>
 {% else %}<div class="panel muted">当前筛选范围内暂无预测场次。</div>{% endfor %}
 {% macro link(n) %}{{ url_for('llm_page',period=period,version=version,days=days,view=view,page=n,_anchor='history') }}{% endmacro %}

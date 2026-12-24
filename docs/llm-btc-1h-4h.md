@@ -102,3 +102,11 @@ docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --pr
 ```
 
 补充配置将原 state/ 只读挂载到新 Web，只有 Worker 的公开行情、盘口和结算请求使用 Mihomo。模型网关保持原网络设置。首次构建需要 Docker 能拉取 Python 镜像及安装依赖。检查新服务可运行 `docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --profile predict ps`。避免打印未脱敏的 Compose 配置。若使用其他状态目录，先将 KRONOS_STATE_DIR 设为实际绝对路径，同时调整上方文件检查路径。
+
+## Predict.fun BTC 4H
+
+LLM Worker 默认增加 Predict.fun BTC 4H。沿用现有模型配置和 V4.1 特征，三模型每天最多新增 18 次预测请求。可在 Worker 环境文件中设置 `PREDICT_FUN_4H=0` 停止新增场次，已记录的场次仍会查询结算。无需修改 Kronos 或重建数据库。
+
+- Predict.fun 在 UTC 00、04、08、12、16、20 时检查对应的 [公开市场页](https://predict.fun/market/btc-updown-4h-1798056000)。必须匹配页面的起止时间、市场 ID、Up/Down 结果和 Atlas BTC/USDT 1090 规则。站点数据结构变化、页面缺失或规则不符时跳过该场，不借用其他平台的报价或胜方。
+- 两家都用 Binance USD-M BTCUSDT 作分析输入。以各自实际开盘点 T 为截止，最后一根 4H 覆盖 [T−4h,T)，其他指标同步重新计算。只有同一开盘点可共享行情。Polymarket 继续使用实际场次，不能硬编码一小时偏移。即使两家同期开盘且 slug 相同，也为两家分别发送任务，记录独立模型回答、盘口与结算。Predict.fun 在库中使用 predict.fun: 前缀和 PREDICT-BTC-4H 分组。
+- 结算取 Predict.fun 已确认的胜方，记录时间为本服务确认时间。参考价格来自市场页。应用只解析公开页内的结构化数据，页面布局变动可能需适配。[盘口接口](https://dev.predict.fun/api/markets/get-market-orderbook) 需要单独的 `PREDICT_FUN_API_KEY`，仅供 Worker 使用。缺少时仅保留方向与固定价模拟。Down 卖盘按 Up 买盘的互补价格计算，未返回最小单量时无法核验该限制。

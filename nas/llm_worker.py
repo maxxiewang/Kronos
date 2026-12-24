@@ -7,6 +7,7 @@ import time
 
 import requests
 
+from nas import llm_predict_fun as pf
 from nas.llm_context import MarketFeeds
 from nas.llm_input import VERSION, messages_for
 from nas.llm_response import ERRORS, validate
@@ -112,8 +113,13 @@ def predict(model, messages, market):
         status = "late"
     if status == "ok" and decision != "SKIP":
         try:
-            book = public_feeds().book(market["tokens"][decision.title()])
-            quote = encode(book)
+            client = public_feeds()
+            if market.get("strategy") == pf.PERIOD:
+                book = pf.book(client.session, market, decision)
+            else:
+                book = client.book(market["tokens"][decision.title()])
+            if book is not None:
+                quote = encode(book)
         except Exception as exc:
             logging.warning("quote unavailable: %s", type(exc).__name__)
     return status, decision, confidence, reason, received, round(received-start, 2), quote, response, bias
@@ -162,7 +168,9 @@ def settle(db, feeds, now):
             break
         try:
             market = json.loads(row["market"])
-            answer = feeds.result(market)
+            if market["strategy"] != row["period"] or market["slug"] != row["slug"]:
+                raise ValueError("Stored market identity mismatch")
+            answer = pf.result(feeds.session, market) if row["period"] == pf.PERIOD else feeds.result(market)
             if answer:
                 with db:
                     market.update(closed=True, resolved_at=answer[1])
@@ -172,7 +180,7 @@ def settle(db, feeds, now):
             logging.warning("settlement %s: %s", row["slug"], type(exc).__name__)
 
 
-def tick(db, feeds, models, now, *, pool=None, jobs=None):
+def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=False):
     if now % 3600 >= OPEN_WINDOW_SECONDS:
         return
     opening = now // 3600 * 3600
@@ -188,19 +196,41 @@ def tick(db, feeds, models, now, *, pool=None, jobs=None):
             logging.exception("discovery %s", period)
             continue
         if market and market["start"] == opening:
+            if market["strategy"] != period:
+                failed.append(period)
+                continue
             markets.append(market)
-    if markets:
-        snapshot = feeds.context(opening)
+    snapshot = None
+
+    def dispatch(rounds):
+        nonlocal snapshot
         batches = []
-        for market in markets:
+        for market in rounds:
+            if snapshot is None:
+                snapshot = feeds.context(opening)
             messages = reserve(db, market, snapshot, models)
             if messages:
                 batches.append((market, messages))
         if pool is None:
-            with ThreadPoolExecutor(max_workers=2 * MAX_MODELS) as offline_pool:
+            with ThreadPoolExecutor(max_workers=3 * MAX_MODELS) as offline_pool:
                 collect(db, submit(offline_pool, batches, models), wait=True)
         else:
             jobs.update(submit(pool, batches, models))
+
+    # Dispatch existing markets before any optional venue I/O. This snapshot is
+    # local to one opening only. Even at a shared boundary each task is rebuilt.
+    if markets:
+        dispatch(markets)
+    if (predict_fun and opening % pf.INTERVAL == 0 and not db.execute(
+            "SELECT 1 FROM markets WHERE start=? AND period=?", (opening, pf.PERIOD)).fetchone()):
+        try:
+            market, active, _ = pf.fetch_round(feeds.session, opening)
+            if not active or market["start"] != opening or market["strategy"] != pf.PERIOD:
+                raise ValueError("Predict.fun round not active")
+            dispatch([market])
+        except Exception as exc:
+            failed.append(pf.PERIOD)
+            logging.warning("discovery %s: %s", pf.PERIOD, type(exc).__name__)
     if failed:
         return "未能获取市场 · " + ", ".join(failed)
 
@@ -218,19 +248,20 @@ def main():
     db, feeds = open_store(), public_feeds()
     with db:
         db.execute("UPDATE predictions SET status='interrupted' WHERE status='pending'")
-    with ThreadPoolExecutor(max_workers=2 * MAX_MODELS) as pool:
+    with ThreadPoolExecutor(max_workers=3 * MAX_MODELS) as pool:
         run_loop(db, feeds, models, pool)
 
 
 def run_loop(db, feeds, models, pool):
     jobs = {}
     next_check = 0
+    predict_fun = os.getenv("PREDICT_FUN_4H", "1") == "1"
     while True:
         now = int(time.time())
         collect(db, jobs)
         phase = None
         try:
-            phase = tick(db, feeds, models, now, pool=pool, jobs=jobs)
+            phase = tick(db, feeds, models, now, pool=pool, jobs=jobs, predict_fun=predict_fun)
         except Exception as exc:
             phase = "行情异常 · "+type(exc).__name__
             logging.exception("market data")

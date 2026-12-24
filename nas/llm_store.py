@@ -100,7 +100,7 @@ def dashboard(path=DB, filters=None):
     period = filters.get("period", "")
     days = filters.get("days", "")
     version = filters.get("version", "")
-    if period not in ("BTC-1H", "BTC-4H"):
+    if period not in ("BTC-1H", "BTC-4H", "PREDICT-BTC-4H"):
         period = ""
     if days not in ("1", "7", "30"):
         days = ""

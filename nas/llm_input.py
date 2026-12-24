@@ -2,12 +2,14 @@
 from datetime import datetime, timezone
 import math
 
+from nas import llm_predict_fun as pf
 from nas.llm_context import COUNTS, FIELDS, OFFSETS, latest_cross, rising_lows
 from nas.llm_response import MAX_REASON_CHARS
 from nas.llm_store import encode
 
 VERSION = "btc-v4.1"
-SYSTEM = f"""你只判断本场 BTC 合约结束时相对于本场开盘的方向。以 Polymarket 官方规则结算。
+OBJECTIVE = "你只判断本场 BTC 合约结束时相对于本场开盘的方向。"
+INSTRUCTIONS = f"""
 UP 表示涨或持平，DOWN 表示跌。先判断方向倾向 bias，再独立判断是否值得给出方向信号 decision。
 bias 必须在 UP 与 DOWN 中二选一，放弃时也要记录方向倾向。
 若有行情数据支持、与目标周期相符的方向优势，decision 可选 bias。即使优势较小或有局部反向信号，只要依据可靠也可出手，无需所有指标一致。
@@ -29,6 +31,9 @@ pct 为百分数，分位数和区间位置范围为 0 到 100，ER12 为最近1
 只输出一个 JSON 对象，包含以下四个字段：
 bias 为 UP 或 DOWN；decision 与 bias 相同或为 SKIP；confidence 为对 bias 的自报置信度（0 到 100 的整数或 null）；
 reason 为不超过{MAX_REASON_CHARS}字的中文依据，指出主要证据与反证，解释为何足以出手或为何放弃。"""
+SYSTEM = OBJECTIVE + "以 Polymarket 官方规则结算。" + INSTRUCTIONS
+PREDICT_SYSTEM = (OBJECTIVE + "以 Predict.fun 官方规则结算。比较起止时刻 Atlas BTC/USDT 报价，"
+                  "按 UTC 划分四小时场次。" + INSTRUCTIONS)
 
 
 def check_values(record, keys, lower=-math.inf, upper=math.inf):
@@ -40,7 +45,7 @@ def check_values(record, keys, lower=-math.inf, upper=math.inf):
 
 def messages_for(market, snapshot):
     start, end = market["start"], market["end"]
-    duration = {"BTC-1H": 3600, "BTC-4H": 14400}[market["strategy"]]
+    duration = {"BTC-1H": 3600, "BTC-4H": 14400, pf.PERIOD: pf.INTERVAL}[market["strategy"]]
     if start % 3600 or end-start != duration or snapshot["bars_end_utc"] != start:
         raise ValueError("market and bars misaligned")
     if not 0 <= start*1000-snapshot["oi_asof_ms"] <= 300000:
@@ -81,5 +86,15 @@ def messages_for(market, snapshot):
     for key in ("start", "end"):
         task[key] = datetime.fromtimestamp(market[key], timezone.utc).isoformat()
     task["horizon_hours"] = duration // 3600
-    return [{"role": "system", "content": SYSTEM},
+    system = SYSTEM
+    if market["strategy"] == pf.PERIOD:
+        slug = pf.event_slug(start)
+        if (market["slug"] != "predict.fun:"+slug or market["event_slug"] != slug
+                or market["resolution_source"] != pf.SOURCE):
+            raise ValueError("Predict.fun task mismatch")
+        task.update(slug=slug, platform="Predict.fun", market_id=market["market_id"])
+        system = PREDICT_SYSTEM
+    elif market["slug"].startswith("predict.fun:") or market["resolution_source"] == pf.SOURCE:
+        raise ValueError("Polymarket task mismatch")
+    return [{"role": "system", "content": system},
             {"role": "user", "content": encode(dict(task=task, context=snapshot))}]
