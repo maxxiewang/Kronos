@@ -73,3 +73,12 @@ def api_status():
 @app.get("/health")
 def health():
     return jsonify(status="ok")
+
+
+@app.get("/llm")
+def llm_page():
+    from nas.llm_store import dashboard
+    try:
+        return render_template("llm.html", **dashboard())
+    except sqlite3.Error:
+        return render_template("llm.html", phase="预测数据库不可用", stats=[], recent=[]), 503

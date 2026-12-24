@@ -1,0 +1,39 @@
+{% extends "status.html" %}
+{% block title %}LLM 预测 · BTC 1H / 4H{% endblock %}
+{% block content %}
+<header>
+  <div><h1>LLM · BTC 1H / 4H 方向预测</h1>
+    <div class="muted">Binance 永续行情 · 独立预测 · Polymarket 官方结算</div>
+  </div>
+  <div class="header-actions">
+    <span class="muted">Worker · {{ phase }}</span>
+    <button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button>
+  </div>
+</header>
+<h2>模型表现</h2>
+<div class="panel table">
+<table><thead><tr><th>模型</th><th>周期</th><th>输入版本</th><th>场次</th><th>放弃</th><th>异常</th><th>命中 / 已结算出手</th><th>命中率</th></tr></thead>
+<tbody>{% for s in stats %}
+<tr><td>{{ s.model }}</td><td>{{ s.period }}</td><td>{{ s.version }}</td><td>{{ s.total }}</td><td>{{ s.skips }}</td><td>{{ s.errors }}</td>
+<td>{{ s.hits }} / {{ s.settled }}</td><td class="accent">{{ '%.1f%%'|format(100*s.hits/s.settled) if s.settled else '—' }}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">暂无预测。首次开盘预测完成后，将按模型和周期分别统计。</td></tr>{% endfor %}</tbody></table>
+</div>
+<header><h2>最近预测</h2><small>浏览器本地时间 · 每 30 秒更新</small></header>
+<div class="panel table">
+<table><thead><tr><th>开盘</th><th>周期</th><th>模型</th><th>决策</th><th>置信度</th><th>返回后卖一</th><th>耗时</th><th>结算</th><th>依据</th></tr></thead>
+<tbody>{% for r in recent %}
+<tr><td data-time="{{ r.start }}"></td><td>{{ r.period }}</td><td>{{ r.model }}</td>
+{% set ok = r.status == 'ok' %}
+<td class="{{ {'UP':'positive','DOWN':'negative'}.get(r.decision,'muted') if ok else 'muted' }}">{{ {'UP':'涨','DOWN':'跌','SKIP':'放弃'}[r.decision] if ok else {'late':'超时','invalid':'格式异常','pending':'请求中','error':'调用失败','interrupted':'已中断'}.get(r.status, r.status) }}</td>
+<td>{{ r.confidence|string ~ '%' if ok and r.confidence is not none else '—' }}</td>
+<td>{{ '%.1f¢'|format(100*r.ask) if r.ask else '—' }}</td><td>{{ r.latency|string ~ 's' if r.latency is not none else '—' }}</td>
+<td>{{ {'UP':'涨','DOWN':'跌'}.get(r.winner,'待结算') }}</td><td class="wrap">{{ r.reason or '—' }}</td></tr>
+{% else %}<tr><td colspan="9" class="muted">暂无场次记录</td></tr>{% endfor %}</tbody></table>
+</div>
+<p class="muted">卖一为模型返回后查询的参考价。未成交、未计费。主动放弃及异常均不计入命中率。</p>
+</main>
+<script>
+for (const cell of document.querySelectorAll('[data-time]')) cell.textContent = new Date(Number(cell.dataset.time)*1000).toLocaleString();
+setTimeout(() => location.reload(), 30000);
+</script>
+{% endblock %}

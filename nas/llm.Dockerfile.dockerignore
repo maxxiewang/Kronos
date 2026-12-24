@@ -1,0 +1,8 @@
+**
+!nas/
+!nas/*.py
+!nas/templates/
+!nas/templates/*.html
+!nas/static/
+!nas/static/favicon.png
+!nas/static/reports.js

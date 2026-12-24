@@ -1,0 +1,25 @@
+name: kronos-llm
+services:
+  web:
+    build: &build
+      context: ..
+      dockerfile: nas/llm.Dockerfile
+    command: ["gunicorn", "-b", "0.0.0.0:8080", "--threads", "4", "nas.dashboard:app"]
+    ports:
+      - "${LLM_PORT:-3084}:8080"
+    volumes:
+      - ../outputs/llm:/app/outputs/llm:ro
+      - type: bind
+        source: ${KRONOS_STATE_DIR:-./state}
+        target: /state
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+  worker:
+    profiles: ["predict"]
+    build: *build
+    env_file: .env
+    volumes:
+      - ../outputs/llm:/app/outputs/llm
+    restart: unless-stopped

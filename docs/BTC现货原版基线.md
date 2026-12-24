@@ -56,6 +56,33 @@ if (Test-Path "$out/PAUSE") { Remove-Item -LiteralPath "$out/PAUSE" }
 & $py scripts/backtest_btc_spot.py --start 2026-11-01 --end 2026-12-01 --stride 4 --scales 1h --windows native --paths 16 --steps 32 --device cpu
 ```
 
+## 小样本对照与复核
+
+在 Apple M2、macOS 14.4.1 上可用以下配置做快速对照。此次系统上的 PyTorch 2.16 加载 Metal 着色器失败，改用隔离目录中的 PyTorch 2.8.0。已能使用 MPS 的环境可以直接从准备数据开始。脚本只使用原模型和原始权重。
+
+```bash
+py=.venv/bin/python
+mkdir -p data/raw/torch-temp
+TMPDIR="$PWD/data/raw/torch-temp" "$py" -m pip install --no-cache-dir --no-deps --target .venv/torch28 torch==2.8.0
+export PYTHONPATH="$PWD/.venv/torch28${PYTHONPATH:+:$PYTHONPATH}"
+
+"$py" scripts/setup_kit.py
+"$py" scripts/prepare_spot_baseline.py --first 2026-10 --last 2026-11
+"$py" scripts/backtest_btc_spot.py --device mps --scales 1h --paths 8 --steps 8 --stride 25 --end 2026-12-01
+```
+
+从 11 月 1 日 00 时 UTC 开始，每隔 25 小时取一次，最后一个时点在 11 月 30 日 04 时 UTC。29 个时点覆盖全部 UTC 小时，未来 4 小时的标签互不重叠。每个时点同时评估 1 小时和 4 小时，两个期限共享同一组路径。KiT 仍完整生成 20 根小时线，只将积分步数降到 8。每个模型采样 8 条路径，上涨概率的最小间隔是 12.5 个百分点。阈值 0.70 对应至少 6 条路径同向。此结果只用于初筛，不能代替上面的整月基线。
+
+在回测完成后，把命令最后的路径换成回测输出的运行目录。该脚本也可用于整月基线，复核时不需要再次加载模型。
+
+```bash
+.venv/bin/python scripts/compare_spot_hourly.py outputs/binance/spot/BTCUSDT_20261101T00_20261201T00_s25h_f0e99e7aa63f
+```
+
+- `hourly_scores.csv` 根据行情和保存的路径复算 1 小时、4 小时结果。只读取两模型的原生小时线配置，逐场核对输入文件摘要、预测标签、方向和随机种子。同一场的两个期限共享一次推理耗时。
+- `hourly_metrics.csv` 对照恒涨、恒跌、趋势延续和沿用最新价格。Brier 分数是上涨概率与实际涨跌标签的均方误差，固定报 50% 得 0.25。金额误差单位为 USDT。幅度和波动率误差以基点计，1 基点等于 0.01%。4 小时波动率按每条路径 4 个小时对数收益的样本标准差取平均，再与真实路径的标准差比较。历史对照用过去 24 个小时对数收益的样本标准差。1 小时只有一个收益，波动率留空。
+- `hourly_pairs.csv` 按期限统计同时命中、同时失误和仅一方命中。双侧精确 McNemar 检验只用两边出现分歧的时点。市场可能存在时间相关性，检验结果仅供参考。
+
 ## 后续对照
 
 下列命令用于单独追加 15 分钟输入和相同历史窗口实验，本轮未启动。
