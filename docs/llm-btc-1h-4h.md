@@ -87,7 +87,14 @@ TMPDIR="$PWD/outputs/llm" .venv/bin/python -m nas.smoke
 
 当前 [BTC 1H](https://polymarket.com/event/btc-updown-1h-1798088400) 与 [BTC 4H](https://polymarket.com/event/btc-updown-4h-1798088400) 比较起止时刻 Chainlink BTC/USD 的 60 秒 TWAP，终值不低于起点判涨。以每场原文为准。发现时保存可用规则与参考价，结算时按事件、市场和 condition ID 核对后补充 Gamma 的 priceToBeat 与 finalPrice。元数据缺失不影响官方兑付判定，旧场次不回填。结算记录时间取 closedTime，缺失时取确认时间。以上复盘信息不进入 V4.1 模型请求。
 
-固定价模拟按每次出手 1 份、成本 $0.50 持有至结算。逐场 FAK 试算按返回后快照、金额和限价从低到高消耗卖盘，余款取消。低于盘口最小单量、缺少快照或到期后拉取的盘口不计算试算盈亏。两者都不扣手续费，不考虑撮合延迟，试算不改变汇总。
+### Polymarket 模拟持仓
+
+每个模型的有效 UP / DOWN 决策返回后，Worker 对相应的方向代币请求一次 [CLOB 卖盘](https://docs.polymarket.com/api-reference/market-data/get-order-book)。单独模拟每个模型，互不消耗其他模型的深度。以实际收到的快照为准，不还原模型返回瞬间的历史盘口。无需钱包或签名，不下单。SKIP、超时和异常不建仓。
+
+- 默认每次买入本金 10 美元，不含费，最高价 100¢。可在 Worker 环境文件设置 `LLM_PM_BUDGET_USD`（至少 1 美元，精确到分）及 `LLM_PM_CAP_CENTS`（大于 0，至多 100）。重建 Worker 后只影响新信号。
+- 逐档消耗限价内卖单，数量向下取整到 0.01 份，余款取消。保守要求累计可买份数达到盘口最小单量。校验市场与代币、开盘及结束时间、快照时效。取价耗时或快照年龄超过 10 秒、买卖价交叉、无可用深度等均不建仓，方向记录照常保留。模型独立试算，不考虑传输期间盘口变化和其他交易者抢单。
+- 入场快照与成交明细保存在 predictions.quote 的 paper 字段，官方 winner 决定持仓是否已结算。命中每份兑付 1，未中兑付 0。按 [官方手续费公式](https://docs.polymarket.com/trading/fees) 和市场 feeSchedule 逐档估算费用，费率未知仅列毛盈亏。净收益率分母为纳入净盈亏的已结算本金与费用。旧记录不回填。页面手动试算独立，按快照展示毛盈亏。
+- 模型表现表和单场记录对所有市场保留原 50¢ 每场 1 份的固定价基准。盘口持仓仅作额外模拟，与基准独立统计。配置错误不会阻止方向预测与手动试算。
 
 ## 复用现有 NAS 的 Mihomo
 

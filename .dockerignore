@@ -12,3 +12,5 @@
 !nas/templates/*.html
 !nas/static/
 !nas/static/favicon.png
+!nas/static/guanchao.svg
+!nas/static/reports.js

@@ -7,7 +7,7 @@ import time
 
 import requests
 
-from nas import llm_predict_fun as pf
+from nas import llm_paper, llm_predict_fun as pf
 from nas.llm_context import MarketFeeds
 from nas.llm_input import VERSION, messages_for
 from nas.llm_response import ERRORS, validate
@@ -112,16 +112,28 @@ def predict(model, messages, market):
     if received >= deadline:
         status = "late"
     if status == "ok" and decision != "SKIP":
+        is_predict = market.get("strategy") == pf.PERIOD
+        book = None
         try:
             client = public_feeds()
-            if market.get("strategy") == pf.PERIOD:
+            if is_predict:
                 book = pf.book(client.session, market, decision)
             else:
                 book = client.book(market["tokens"][decision.title()])
-            if book is not None:
-                quote = encode(book)
         except Exception as exc:
             logging.warning("quote unavailable: %s", type(exc).__name__)
+        if not is_predict:
+            try:
+                entry = llm_paper.simulate(market, decision, received, book)
+            except Exception as exc:
+                logging.warning("paper entry unavailable: %s", type(exc).__name__)
+                entry = dict(status="rejected", reason="模拟配置或盘口异常")
+            book = dict(book or {}, paper=entry)
+        if book is not None:
+            try:
+                quote = encode(book)
+            except (TypeError, ValueError):
+                logging.warning("invalid quote data")
     return status, decision, confidence, reason, received, round(received-start, 2), quote, response, bias
 
 

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{% block title %}Kronos · 模拟推理{% endblock %}</title>
-<link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='favicon.png') }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>观潮 · {% block title %}Kronos · BTC 预测{% endblock %}</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="{{ url_for('static', filename='guanchao.svg') }}">
 <script>
 const themeKey = "kronos-dashboard-theme";
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -179,16 +179,20 @@ dialog::backdrop{background:#060c16aa}
     .pagination button{padding-inline:8px}
 }
 .systems{display:flex;gap:24px;border-bottom:1px solid var(--border);margin-bottom:20px}
+.brand{display:inline-flex;align-items:center;gap:8px;font-size:18px;letter-spacing:1px;padding-bottom:7px;margin-right:6px}
+.brand img{width:30px;height:30px}
+@media(max-width:480px){.systems{gap:16px}.brand{font-size:16px;gap:5px;margin:0}.brand img{width:26px;height:26px}}
 .systems a{font-weight:600;text-decoration:none;color:var(--muted);padding:8px 2px 12px;border-bottom:2px solid transparent}
 .systems a[aria-current],.systems a:hover{color:var(--accent);border-color:currentColor}
 </style></head>
 <body><main>
 <nav class="systems" aria-label="预测系统">
-  <a href="{{ url_for('page') }}" {% if request.endpoint == 'page' %}aria-current="page"{% endif %}>Kronos</a>
+  <strong class="brand"><img src="{{ url_for('static', filename='guanchao.svg') }}" alt="">观潮</strong>
   <a href="{{ url_for('llm_page') }}" {% if request.endpoint == 'llm_page' %}aria-current="page"{% endif %}>LLM 预测</a>
+  <a href="{{ url_for('page') }}" {% if request.endpoint == 'page' %}aria-current="page"{% endif %}>Kronos</a>
 </nav>
 {% block content %}
-<header><div><h1>Kronos · BTC 1H / 4H 模拟推理</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
+<header><div><h1>Kronos · BTC 1H / 4H 预测</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
 <section class="summary">
 <div class="panel"><small>后台状态</small><div class="metric" id="worker">连接中</div><div class="muted" id="heartbeat"></div></div>
 <div class="panel"><small>1H 命中率 · 固定幅度 0.20%</small><div class="metric" id="accuracy1">—</div><div class="muted" id="entries1">入场 / 结算 —</div></div>

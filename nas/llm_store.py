@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import time
 
+from nas.llm_paper import position
 from nas.llm_limits import OPEN_WINDOW_SECONDS
 from nas.llm_response import MAX_REASON_CHARS, historical_error
 
@@ -91,8 +92,45 @@ def history(db, slugs, bias):
             result["reason"] = historical_error(content) or result["reason"]
         result["long_reason"] = result["status"] == "ok" and len(result["reason"] or "") > MAX_REASON_CHARS
         result["book"] = json.loads(result.pop("quote") or "{}")
-        games[row["slug"]]["models"].append(result)
+        game = games[row["slug"]]
+        result["paper"] = position(result["book"].pop("paper", None), game["winner"])
+        game["models"].append(result)
     return list(games.values())
+
+
+def paper_summary(db, conditions, args):
+    groups = {}
+    rows = db.execute(f"""
+        SELECT period, version, model, winner, json_extract(quote,'$.paper') entry
+        FROM predictions JOIN markets USING(slug)
+        WHERE {' AND '.join(conditions)} AND period IN ('BTC-1H','BTC-4H')
+          AND status='ok' AND decision IN ('UP','DOWN') AND quote IS NOT NULL
+        ORDER BY period,version,model""", args)
+    for period, version, model, winner, raw in rows:
+        if not raw:
+            continue
+        entry = position(json.loads(raw), winner)
+        group = groups.setdefault((period,version,model), dict(
+            period=period, version=version, model=model, opened=0, rejected=0, partial=0,
+            settled=0, unknown=0, shares=0, spent=0, active=0, fees=0, net=0, cost=0))
+        if entry["status"] == "rejected":
+            group["rejected"] += 1
+            continue
+        group["opened"] += 1
+        group["partial"] += entry["status"] == "partial"
+        group["spent"] += entry["spent"]
+        group["shares"] += entry["shares"]
+        if not winner:
+            group["active"] += entry["spent"]
+            continue
+        group["settled"] += 1
+        if entry["fee"] is None:
+            group["unknown"] += 1
+            continue
+        group["fees"] += entry["fee"]
+        group["net"] += entry["net"]
+        group["cost"] += entry["spent"] + entry["fee"]
+    return list(groups.values())
 
 
 def dashboard(path=DB, filters=None):
@@ -109,7 +147,7 @@ def dashboard(path=DB, filters=None):
     view = filters.get("view", "")
     if view not in views:
         view = ""
-    result = dict(phase="尚未启动", stats=[], regimes=[], games=[], totals={}, versions=[],
+    result = dict(phase="尚未启动", stats=[], regimes=[], paper=[], games=[], totals={}, versions=[],
                   period=period, days=days, view=view, version="", page=1, pages=1, count=0)
     if not path.exists():
         return result
@@ -137,6 +175,7 @@ def dashboard(path=DB, filters=None):
         bias = "bias" if has_bias(db) else "NULL"
         source = f"""SELECT model,period,version,start,end,status,decision,winner,{bias} AS bias,slug,latency
                      FROM predictions JOIN markets USING(slug) WHERE {' AND '.join(conditions)}"""
+        result["paper"] = paper_summary(db, conditions, args)
         result["stats"] = db.execute(f"""
             WITH records AS ({source}), games AS ({GROUPS}), roster AS (
                 SELECT period,version,count(DISTINCT model) members FROM records GROUP BY period,version

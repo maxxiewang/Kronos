@@ -158,6 +158,10 @@ class Feeds:
 
     def book(self,token):
         raw=self.get(f"{CLOB}/book",{"token_id":token})
+        return self.parse_book(raw)
+
+    @staticmethod
+    def parse_book(raw):
         def levels(side):
             result=[]
             for row in raw[side]:

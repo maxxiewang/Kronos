@@ -1,5 +1,5 @@
 {% extends "status.html" %}
-{% block title %}BTC 1H / 4H · 模型对比{% endblock %}
+{% block title %}LLM 预测 · BTC 1H / 4H{% endblock %}
 {% block content %}
 <style>
 main{font-variant-numeric:tabular-nums}
@@ -85,16 +85,16 @@ tbody tr:hover{background:var(--control-hover)}
 <p>Polymarket BTC 1H / 4H 场次比较 Chainlink BTC/USD 的起止 60 秒时间加权均价（TWAP）。终值 ≥ 起始值判涨，低于起始值判跌。具体以每场规则原文为准。Binance 永续 K 线仅供模型分析。</p>
 <p>Polymarket 按场次核对 condition ID。仅在市场关闭且涨跌两侧兑付为 1 / 0 或 0 / 1 时确认结果。到期未确认的继续等待。参考价缺失时不自行补价或判胜负。</p>
 <p>Predict.fun BTC 4H 按 UTC 00、04、08、12、16、20 时开盘，比较 Atlas BTC/USDT 起止价，持平判涨。按市场 ID 和平台公布的胜方结算。两家各自从开盘点向前聚合行情，独立统计。Predict.fun 盘口需要单独的 API 密钥。</p>
-<p>各模型独立出手，不使用 Kronos 投票或 Q20 门槛。固定价模拟沿用 Kronos 的 50¢ 成本，每场每个出手模型买 1 份，命中净增 $0.50，未中净减 $0.50。放弃、异常、待结算不计盈亏。</p>
-<p>模型返回时间不同，卖盘快照也不同。下方 FAK 试算按各自快照逐档买入，余款取消，仅用于查看价格和深度影响。两种模拟均未计手续费与撮合延迟，不实际下单。</p>
+<p>各模型独立出手，不使用 Kronos 投票或 Q20 门槛。Polymarket 在模型出手后抓取对应方向的 CLOB 卖盘，由低到高模拟买入。数量向下取整至 0.01 份，余款取消，低于最小单量不建仓。每个模型独立模拟，持有到官方结算。模型表现表沿用全部场次每次出手按 50¢ 买 1 份的基准，独立于盘口模拟。</p>
+<p>模型返回时间不同，卖盘快照也不同。下方 FAK 试算按各自快照逐档买入，余款取消，仅用于查看价格和深度影响。Polymarket 持仓按场次费率逐档估算手续费，另计于买入金额之外。下方手动试算不含费用，不改变持仓。均未模拟真实撮合延迟，不实际下单。</p>
 </details>
 {% macro label(period) %}{{ 'Predict.fun · BTC 4H' if period=='PREDICT-BTC-4H' else 'Polymarket · ' ~ period }}{% endmacro %}
 {% macro results(rows, band=false) %}
 <div class="panel table"><table>
 <thead><tr><th>模型</th><th>周期 / 版本</th><th>出手命中率</th>
 {% if not band %}<th>共同出手命中率</th>{% endif %}
-<th>出手率</th><th>涨 / 跌 / 放弃</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th>
-<th>50¢ 盈亏 ($)</th>{% if not band %}<th>最长连弃</th><th>平均耗时</th>{% endif %}<th>异常 / 总数</th></tr></thead>
+<th>出手率</th><th>涨 / 跌 / 放弃</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th><th>50¢ 盈亏 ($)</th>
+{% if not band %}<th>最长连弃</th><th>平均耗时</th>{% endif %}<th>异常 / 总数</th></tr></thead>
 <tbody>{% for s in rows %}
 <tr><td><b>{{ s.model }}</b></td><td>{{ label(s.period) }}<br><small>{{ s.version }}{% if band %} · {{ ['低','中','高'][s.band] }}波动{% endif %}</small></td>
 <td><b>{{ rate(s.hits,s.settled) }}</b>{% if s.settled %}<div class="hitbar"><div style="width:{{ 100*s.hits/s.settled }}%"></div></div>{% endif %}</td>
@@ -110,6 +110,23 @@ tbody tr:hover{background:var(--control-hover)}
 <h2>模型表现</h2>
 {{ results(stats) }}
 <p class="notes">括号为命中数 / 已结算样本数。共同出手只比较筛选范围内同周期、同版本的全部模型均出手的场次。出手率和平均耗时按有效回答计算。放弃只核对方向倾向，异常单列。</p>
+{% if period!='PREDICT-BTC-4H' %}
+<h2>Polymarket · 模拟持仓</h2>
+<div class="panel table"><table><thead><tr>
+<th>模型</th><th>周期 / 版本</th><th>持仓 / 已结算</th><th>部分成交 / 未成交</th>
+<th>加权买价</th><th>在仓本金 ($)</th><th>结算成本 ($)</th><th>估算费用 ($)</th><th>已实现净盈亏 ($)</th><th>净收益率</th>
+</tr></thead><tbody>
+{% for s in paper %}
+<tr><td>{{ s.model }}</td><td>{{ s.period }}<br><small>{{ s.version }}</small></td>
+<td>{{ s.opened-s.settled }} / {{ s.settled }}</td><td>{{ s.partial }} / {{ s.rejected }}</td>
+<td>{{ '%.2f¢'|format(100*s.spent/s.shares) if s.shares else '—' }}</td><td>{{ '%.2f'|format(s.active) }}</td>
+<td>{{ '%.2f'|format(s.cost) if s.cost else '—' }}</td>
+<td>{{ '%.5f'|format(s.fees) if s.cost else '—' }}{% if s.unknown %}<br><small>{{ s.unknown }} 笔费率未知</small>{% endif %}</td>
+<td>{{ money(s.net) if s.cost else '—' }}</td><td>{{ '%+.2f%%'|format(100*s.net/s.cost) if s.cost else '—' }}</td></tr>
+{% else %}<tr><td colspan="10" class="muted">等待首次盘口模拟。旧记录不回填。</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="notes">加权买价含全部成交。结算成本包含手续费，净收益率按已实现净盈亏除以结算成本计算。费率未知的场次仅展示毛盈亏。未成交只统计方向表现。</p>
+{% endif %}
 {% if regimes %}
 <details class="guide panel"><summary>不同波动率下的表现</summary>
 {{ results(regimes,true) }}
@@ -119,7 +136,7 @@ tbody tr:hover{background:var(--control-hover)}
 {{ selector('view','仅筛选场次列表',view,[('','全部场次'),('split','涨跌分歧'),('skip','有模型放弃'),('pending','待结算'),('done','已结算'),('error','有异常')]) }}
 </header>
 <div class="fak">
-<strong>FAK 买入试算</strong>
+<strong>FAK 买入试算 · 不改变持仓</strong>
 <label>每次金额 ($) <input type="number" id="budget" min="0.01" step="0.01" value="10"></label>
 <label>最高买价 (¢) <input type="number" id="cap" min="0.1" max="100" step="0.1" placeholder="不限"></label>
 <span class="muted">仅影响逐场试算 · 浏览器本地时间 · 展开详情时暂停刷新</span>
@@ -160,14 +177,30 @@ tbody tr:hover{background:var(--control-hover)}
 <details><summary>展开完整依据 · {{ r.reason|length }} 字</summary><p>{{ r.reason }}</p></details>
 {% else %}<p>{{ r.reason or errors.get(r.status,'未提供依据') }}</p>{% endif %}
 {% if trade %}
-<div>50¢ 盈亏 ($)　{{ money(0.5 if g.winner==r.decision else -0.5) if g.winner else '待结算' }}</div>
-{% if r.book %}
+{% set e=r.paper %}
+<div>50¢ 基准盈亏 ($)　{{ money(0.5 if g.winner==r.decision else -0.5) if g.winner else '待结算' }}</div>
+{% if e %}
+{% if e.status=='rejected' %}<strong>未成交 · {{ e.reason }}</strong>
+{% else %}
+<div class="rowline"><strong class="accent">{{ '已结算' if g.winner else '持仓中' }} · {{ side[e.side] }} {{ '%.2f'|format(e.shares) }} 份</strong>
+<b>均价 {{ '%.2f¢'|format(100*e.average) }}</b></div>
+<div>{{ '部分成交' if e.status=='partial' else '模拟买入' }} ${{ '%.4f'|format(e.spent) }} · 估算费 {{ '$%.5f'|format(e.fee) if e.fee is not none else '未知' }}</div>
+{% if g.winner %}
+<div>兑付 ${{ '%.2f'|format(e.payout) }} · {{ '净盈亏' if e.net is not none else '毛盈亏' }} ($) {{ money(e.net if e.net is not none else e.gross) }}</div>
+{% endif %}
+<details><summary>成交明细 · {{ e.fills|length }} 档</summary>
+<small>本金上限 ${{ e.budget }} · 买价上限 {{ price(e.cap) }} · 剩余 ${{ '%.4f'|format(e.budget-e.spent) }}</small>
+{% for fill in e.fills %}<div>{{ price(fill.price) }} × {{ fill.shares }} 份</div>{% endfor %}
+</details>
+{% endif %}
+{% endif %}
+{% if r.book and r.book.ask is defined %}
 <div>买一 {{ price(r.book.bid) }}　卖一 {{ price(r.book.ask) }}</div>
-<small>快照 {{ moment(r.book.fetched_at) }} · 最小单量 {{ r.book.min_size or '—' }} 份</small>
+<small>快照 {{ moment(r.book.fetched_at) }}{% if r.received and r.book.fetched_at %} · 返回后 {{ '%.2f'|format(r.book.fetched_at-r.received) }}s{% endif %} · 最小单量 {{ r.book.min_size or '—' }} 份</small>
 {% if r.book.fetched_at and r.book.fetched_at < g.end and (not r.book.timestamp or r.book.timestamp < g.end) %}
 <div class="fill" data-asks='{{ (r.book.asks or [])|tojson }}' data-min="{{ r.book.min_size or 0 }}" data-win="{{ (1 if r.decision==g.winner else 0) if g.winner else '' }}"></div>
 {% else %}<small>缺少快照时间或已到期，不试算</small>{% endif %}
-{% else %}<small>未获取盘口，无法试算</small>{% endif %}
+{% elif not e %}<small>未获取盘口，无法试算</small>{% endif %}
 {% else %}<small>未计入出手和模拟盈亏</small>{% endif %}
 </article>
 {% endfor %}

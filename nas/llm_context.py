@@ -109,9 +109,20 @@ def event_details(event):
 
 
 class MarketFeeds(Feeds):
+    @staticmethod
+    def parse_book(raw):
+        return dict(Feeds.parse_book(raw), condition=raw.get("market"), asset_id=raw.get("asset_id"),
+                    book_hash=raw.get("hash"))
+
     def market_data(self, raw, strategy_key, event=None):
         market = super().market_data(raw, strategy_key, event)
         market.update(event_details(event or raw))
+        schedule = raw.get("feeSchedule") or {}
+        rate = schedule.get("rate") if isinstance(schedule, dict) else None
+        if raw.get("feesEnabled") is False:
+            market["taker_rate"] = 0
+        elif type(rate) in (int, float) and 0 <= rate <= 1 and schedule.get("exponent") == 1:
+            market["taker_rate"] = rate
         if raw.get("description"):
             market["rules"] = raw["description"]
         return market

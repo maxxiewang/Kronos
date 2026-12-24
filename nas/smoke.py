@@ -164,7 +164,11 @@ def main():
         dashboard.DB_PATH=path
         client=dashboard.app.test_client()
         assert client.get("/status").status_code==200 and client.get("/health").status_code==200
-        assert b'/static/favicon.png' in client.get("/status").data
+        assert client.get("/static/guanchao.svg").mimetype == "image/svg+xml"
+        for url in ("/status", "/llm"):
+            html = client.get(url).get_data(as_text=True)
+            assert "<title>观潮 · " in html and "/static/guanchao.svg" in html
+            assert html.index('href="/llm"') < html.index('href="/status"')
         payload=client.get("/api/status").get_json()
         assert len(payload["rounds"])==2
         assert [(r["strategy"],r["entries"],r["settled"],r["hits"],r["pnl"]) for r in payload["stats"]]==[
