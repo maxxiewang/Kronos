@@ -1,57 +1,217 @@
 {% extends "status.html" %}
-{% block title %}LLM 预测 · BTC 1H / 4H{% endblock %}
+{% block title %}BTC 1H / 4H · 模型对比{% endblock %}
 {% block content %}
+<style>
+main{font-variant-numeric:tabular-nums}
+.filters,.rowline,.turn,.pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.filters{margin:20px 0 12px}
+.filters select{font:inherit;min-height:38px}
+.filters a,.pager a,.turn a{color:var(--accent)}
+.kpis,.turn-grid,.columns{display:grid;gap:12px}
+.kpis{grid-template-columns:repeat(5,1fr)}
+.kpis .metric{font-size:26px}
+.kpis small{font-size:13px}
+.kpis span{font-weight:400;font-size:15px;color:var(--muted)}
+.panel.table{padding:4px 8px}
+th,td{padding:12px 10px}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--control-hover)}
+.hitbar{background:var(--border);height:4px;border-radius:3px;margin-top:6px}
+.hitbar div{background:var(--accent);height:100%;border-radius:3px}
+.notes{line-height:1.75;color:var(--muted);font-size:13px}
+.guide,.game{margin-top:10px;padding:4px 16px}
+.guide summary,.game summary{line-height:1.65}
+.game[open] summary{color:var(--accent)}
+.turn{justify-content:space-between;padding:12px 0;border-block:1px solid var(--border);overflow-wrap:anywhere}
+.turn-grid{grid-template-columns:210px repeat(var(--n),minmax(0,1fr)) 108px;align-items:center;margin:-24px 0 0 22px}
+.turn-grid small,.model small{display:block;font-weight:400;overflow-wrap:anywhere}
+.columns{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));margin:14px 0}
+.model{border-radius:9px;background:var(--background);padding:14px;line-height:1.65;overflow-wrap:anywhere}
+.model p{margin:10px 0}
+.model .rowline,.pager{justify-content:space-between}
+.model .rowline{border-bottom:1px solid var(--border);padding-bottom:8px}
+.model small{font-size:13px}
+.game .notes,.game p{overflow-wrap:anywhere}
+.game pre{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.pager{margin:18px 0}
+@media(max-width:980px){
+.kpis{grid-template-columns:repeat(2,1fr);gap:8px}
+.kpis .panel{padding:12px}
+.kpis .panel:first-child{grid-column:1/-1}
+.turn-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:18px}
+.turn-grid>span:first-child{grid-column:1/-1}
+.game,.guide{padding:4px 10px}
+.filters{gap:6px}
+.table td:first-child,.table th:first-child{position:sticky;left:0;background:var(--surface);min-width:115px;max-width:130px;white-space:normal;overflow-wrap:anywhere}
+}
+</style>
 <header>
-  <div><h1>LLM · BTC 1H / 4H 方向预测</h1>
-    <div class="muted">Binance 永续行情 · 独立预测 · Polymarket 官方结算</div>
+  <div><h1>BTC 方向预测 · 模型对比</h1>
+    <div class="muted">1H / 4H　独立判断 · Polymarket 官方结算 · 仅模拟</div>
   </div>
   <div class="header-actions">
     <span class="muted">Worker · {{ phase }}</span>
     <button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button>
   </div>
 </header>
+{% if unavailable %}<p class="bad">无法读取预测记录，请检查数据库挂载和权限。</p>
+{% else %}
 {% macro rate(hits, n) -%}
 {% if n %}{{ '%.1f%%'|format(100*hits/n) }} <small>({{ hits }}/{{ n }})</small>{% else %}—{% endif %}
 {%- endmacro %}
-{% macro results(rows, by_band=false) %}
-<div class="panel table">
-<table><thead><tr><th>模型</th><th>周期</th><th>{{ '版本 · 波动率' if by_band else '版本' }}</th>
-<th>出手率</th><th>出手命中率</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th>
-<th>涨 / 跌 / 放弃</th>{% if not by_band %}<th>最长连续放弃</th>{% endif %}<th>异常 / 总场次</th></tr></thead>
-<tbody>{% for s in rows %}
-<tr><td>{{ s.model }}</td><td>{{ s.period }}</td><td>{{ s.version }}{% if by_band %} · {{ ['低','中','高'][s.band] }}{% endif %}</td>
-<td>{{ rate(s.ups+s.downs,s.valid) }}</td><td class="accent">{{ rate(s.hits,s.settled) }}</td>
-<td>{{ rate(s.skip_hits,s.skip_n) }}</td><td>{{ rate(s.bias_hits,s.bias_n) }}</td>
-<td>{{ s.ups }} / {{ s.downs }} / {{ s.skips }}</td>
-{% if not by_band %}<td>{{ s.longest_skip }}</td>{% endif %}<td>{{ s.errors }} / {{ s.total }}</td></tr>
-{% else %}<tr><td colspan="10" class="muted">首次预测后，将按模型、周期和版本分别统计。</td></tr>{% endfor %}</tbody></table>
+{% macro moment(t) %}{% if t %}<time data-time="{{ t }}"></time>{% else %}—{% endif %}{% endmacro %}
+{% macro price(p) %}{{ ('%.1f¢'|format(100*p)) if p else '—' }}{% endmacro %}
+{% macro money(x) %}<b class="{{ 'positive' if x>0 else 'negative' if x<0 }}">{{ '%+.2f'|format(x) }}</b>{% endmacro %}
+{% macro selector(name, label, value, options) %}
+<select name="{{ name }}" aria-label="{{ label }}" form="filters" onchange="this.form.submit()">
+{% for key,title in options %}<option value="{{ key }}" {{ 'selected' if key==value }}>{{ title }}</option>{% endfor %}
+</select>
+{% endmacro %}
+<form class="filters" id="filters" action="{{ url_for('llm_page') }}">
+{{ selector('period','预测周期',period,[('','全部周期'),('BTC-1H','BTC 1H'),('BTC-4H','BTC 4H')]) }}
+{{ selector('days','开盘时间',days,[('','全部时间'),('1','近 24 小时'),('7','近 7 天'),('30','近 30 天')]) }}
+<select name="version" aria-label="输入版本" onchange="this.form.submit()">
+<option value="">所有版本</option>{% for v in versions %}<option {{ 'selected' if v==version }}>{{ v }}</option>{% endfor %}
+</select>
+<a href="{{ url_for('llm_page') }}">重置</a>
+</form>
+<div class="kpis">
+{% for label,value,extra in [('官方已结算',totals.done or 0,' / ' ~ (totals.n or 0) ~ ' 场'),('待结算',(totals.n or 0)-(totals.done or 0),' 场'),('涨跌分歧',totals.split or 0,' 场'),('全员放弃',totals.skipped or 0,' 场'),('异常回答',totals.errors or 0,' / ' ~ (totals.attempts or 0) ~ ' 次')] %}
+<div class="panel"><small>{{ label }}</small><div class="metric">{{ value }}<span>{{ extra }}</span></div></div>
+{% endfor %}
 </div>
+<details class="panel guide">
+<summary>Polymarket 怎么判涨跌？　模型出手和模拟盈亏怎么算？</summary>
+<p>当前 BTC 1H / 4H 场次比较 Chainlink BTC/USD 的起止 60 秒时间加权均价（TWAP）。终值 ≥ 起始值判涨，低于起始值判跌。具体以每场规则原文为准。Binance 永续 K 线仅供模型分析。</p>
+<p>按场次核对 condition ID。仅在市场关闭且涨跌两侧兑付为 1 / 0 或 0 / 1 时确认结果。到期未确认的继续等待。参考价缺失时不自行补价或判胜负。</p>
+<p>各模型独立出手，不使用 Kronos 投票或 Q20 门槛。固定价模拟沿用 Kronos 的 50¢ 成本，每场每个出手模型买 1 份，命中净增 $0.50，未中净减 $0.50。放弃、异常、待结算不计盈亏。</p>
+<p>模型返回时间不同，卖盘快照也不同。下方 FAK 试算按各自快照逐档买入，余款取消，仅用于查看价格和深度影响。两种模拟均未计手续费与撮合延迟，不实际下单。</p>
+</details>
+{% macro results(rows, band=false) %}
+<div class="panel table"><table>
+<thead><tr><th>模型</th><th>周期 / 版本</th><th>出手命中率</th>
+{% if not band %}<th>共同出手命中率</th>{% endif %}
+<th>出手率</th><th>涨 / 跌 / 放弃</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th>
+<th>50¢ 盈亏 ($)</th>{% if not band %}<th>最长连弃</th><th>平均耗时</th>{% endif %}<th>异常 / 总数</th></tr></thead>
+<tbody>{% for s in rows %}
+<tr><td><b>{{ s.model }}</b></td><td>{{ s.period }}<br><small>{{ s.version }}{% if band %} · {{ ['低','中','高'][s.band] }}波动{% endif %}</small></td>
+<td><b>{{ rate(s.hits,s.settled) }}</b>{% if s.settled %}<div class="hitbar"><div style="width:{{ 100*s.hits/s.settled }}%"></div></div>{% endif %}</td>
+{% if not band %}<td>{{ rate(s.common_hits,s.common_n) }}</td>{% endif %}
+<td>{{ rate(s.ups+s.downs,s.valid) }}</td><td>{{ s.ups }} / {{ s.downs }} / {{ s.skips }}</td>
+<td>{{ rate(s.skip_hits,s.skip_n) }}</td><td>{{ rate(s.bias_hits,s.bias_n) }}</td>
+<td>{{ money(s.hits-s.settled/2) if s.settled else '—' }}</td>
+{% if not band %}<td>{{ s.longest_skip }}</td><td>{{ '%.1fs'|format(s.latency) if s.latency is not none else '—' }}</td>{% endif %}
+<td>{{ s.errors }} / {{ s.total }}</td></tr>
+{% else %}<tr><td colspan="12" class="muted">暂无记录。收到预测后按模型、周期和输入版本分别统计。</td></tr>{% endfor %}
+</tbody></table></div>
 {% endmacro %}
 <h2>模型表现</h2>
 {{ results(stats) }}
-<p class="muted">出手率按有效回答计算。命中率只统计已结算场次，括号内为命中数 / 样本数。旧版未记录倾向，显示为 —。</p>
+<p class="notes">括号为命中数 / 已结算样本数。共同出手只比较筛选范围内同周期、同版本的全部模型均出手的场次。出手率和平均耗时按有效回答计算。放弃只核对方向倾向，异常单列。</p>
 {% if regimes %}
-<h2>不同波动率下的表现</h2>
-{{ results(regimes, true) }}
-<p class="muted">按目标周期 ATR / 收盘价的近 30 天分位分组。低于 25 为低，达到 75 为高，其余为中。分组不参与决策。</p>
+<details class="guide panel"><summary>不同波动率下的表现</summary>
+{{ results(regimes,true) }}
+<p class="notes">按目标周期 ATR / 收盘价的近 30 天分位分组。低于 25 为低，达到 75 为高，其余为中。仅用于复盘。</p></details>
 {% endif %}
-<header><h2>最近预测</h2><small>浏览器本地时间 · 每 30 秒更新</small></header>
-<div class="panel table">
-<table><thead><tr><th>开盘</th><th>周期</th><th>模型</th><th>版本</th><th>方向倾向</th><th>决策</th><th>倾向置信度</th><th>返回后卖一</th><th>耗时</th><th>结算</th><th>依据</th></tr></thead>
-<tbody>{% for r in recent %}
-<tr><td data-time="{{ r.start }}"></td><td>{{ r.period }}</td><td>{{ r.model }}</td>
-{% set ok = r.status == 'ok' %}
-<td>{{ r.version }}</td><td>{{ {'UP':'涨','DOWN':'跌'}.get(r.bias,'—') if ok else '—' }}</td>
-<td class="{{ {'UP':'positive','DOWN':'negative'}.get(r.decision,'muted') if ok else 'muted' }}">{{ {'UP':'涨','DOWN':'跌','SKIP':'放弃'}[r.decision] if ok else {'late':'超时','invalid':'格式异常','pending':'请求中','error':'调用失败','interrupted':'已中断'}.get(r.status, r.status) }}</td>
-<td>{{ r.confidence|string ~ '%' if ok and r.confidence is not none else '—' }}</td>
-<td>{{ '%.1f¢'|format(100*r.ask) if r.ask else '—' }}</td><td>{{ r.latency|string ~ 's' if r.latency is not none else '—' }}</td>
-<td>{{ {'UP':'涨','DOWN':'跌'}.get(r.winner,'待结算') }}</td><td class="wrap">{{ r.reason or '—' }}</td></tr>
-{% else %}<tr><td colspan="11" class="muted">暂无场次记录</td></tr>{% endfor %}</tbody></table>
+<header id="history"><h2>同场对比　<small>{{ count }} 场 · 点击展开依据与盘口</small></h2>
+{{ selector('view','仅筛选场次列表',view,[('','全部场次'),('split','涨跌分歧'),('skip','有模型放弃'),('pending','待结算'),('done','已结算'),('error','有异常')]) }}
+</header>
+<div class="fak">
+<strong>FAK 买入试算</strong>
+<label>每次金额 ($) <input type="number" id="budget" min="0.01" step="0.01" value="10"></label>
+<label>最高买价 (¢) <input type="number" id="cap" min="0.1" max="100" step="0.1" placeholder="不限"></label>
+<span class="muted">仅影响逐场试算 · 浏览器本地时间 · 展开详情时暂停刷新</span>
 </div>
-<p class="muted">卖一为模型返回后查询的参考价。未成交、未计费。放弃时只核对方向倾向，不计入出手命中率。</p>
+{% set side={'UP':'涨','DOWN':'跌','SKIP':'放弃'} %}
+{% set errors={'late':'超时','invalid':'格式异常','pending':'请求中','error':'调用失败','interrupted':'已中断'} %}
+{% macro decision(r,w) %}
+{% if r.status!='ok' %}<span class="{{ 'muted' if r.status=='pending' else 'bad' }}">{{ errors.get(r.status,r.status) }}</span>
+{% elif r.decision=='SKIP' %}放弃{% if r.bias %} · 偏{{ side[r.bias] }}{% if w %}（{{ '对' if w==r.bias else '错' }}）{% endif %}{% endif %}
+{% else %}{{ side[r.decision] }}{% if w %} <b class="{{ 'positive' if w==r.decision else 'negative' }}">{{ '命中' if w==r.decision else '未中' }}</b>{% endif %}
+{% endif %}
+{% endmacro %}
+{% for g in games %}
+{% set info=g.info %}
+<details class="panel game">
+<summary><span class="turn-grid" style="--n:{{ g.models|length }}">
+<span>{{ g.period }}　<small>{{ moment(g.start) }} · {{ g.version }}</small></span>
+{% for r in g.models %}<span><small>{{ r.model }}</small>{{ decision(r,g.winner) }}</span>{% endfor %}
+<span><small>官方结果</small>{{ side.get(g.winner,'待结算') }}</span>
+</span></summary>
+<div class="turn">
+<span>到期　{{ moment(g.end) }}<br><small>结算记录　{{ moment(info.resolved_at) }}</small></span>
+{% for name,key in [('开盘参考价','priceToBeat'),('终值','finalPrice')] %}
+<span>{{ name }}　<b>{{ '${:,.5f}'.format(info[key]) if info.get(key) else '—' }}</b></span>
+{% endfor %}
+<a target="_blank" rel="noopener noreferrer" href="https://polymarket.com/event/{{ info.event_slug or g.slug }}">Polymarket ↗</a>
+</div>
+<div class="columns">
+{% for r in g.models %}
+{% set trade=r.status=='ok' and r.decision in ('UP','DOWN') %}
+<article class="model">
+<div class="rowline"><strong>{{ r.model }}</strong><b>{{ decision(r,g.winner) }}</b></div>
+<small>返回 {{ moment(r.received) }} · {{ '%.2fs'|format(r.latency) if r.latency is not none else '—' }} · {{ r.tokens or '—' }} tokens</small>
+{% if r.status=='ok' %}<small>倾向 {{ side.get(r.bias,'—') }} · 自报置信度 {{ r.confidence|string ~ '%' if r.confidence is not none else '—' }}</small>{% endif %}
+<p>{{ r.reason or errors.get(r.status,'未提供依据') }}</p>
+{% if trade %}
+<div>50¢ 盈亏 ($)　{{ money(0.5 if g.winner==r.decision else -0.5) if g.winner else '待结算' }}</div>
+{% if r.book %}
+<div>买一 {{ price(r.book.bid) }}　卖一 {{ price(r.book.ask) }}</div>
+<small>快照 {{ moment(r.book.fetched_at) }} · 最小单量 {{ r.book.min_size or '—' }} 份</small>
+{% if r.book.fetched_at and r.book.fetched_at < g.end and (not r.book.timestamp or r.book.timestamp < g.end) %}
+<div class="fill" data-asks='{{ (r.book.asks or [])|tojson }}' data-min="{{ r.book.min_size or 0 }}" data-win="{{ (1 if r.decision==g.winner else 0) if g.winner else '' }}"></div>
+{% else %}<small>缺少快照时间或已到期，不试算</small>{% endif %}
+{% else %}<small>未获取盘口，无法试算</small>{% endif %}
+{% else %}<small>未计入出手和模拟盈亏</small>{% endif %}
+</article>
+{% endfor %}
+</div>
+<details><summary>市场规则与结算来源</summary>
+<p>{{ info.rules or '未保存该场规则，请查看 Polymarket 原场次。' }}</p>
+<p class="notes">来源　{{ info.resolution_source or '—' }}<br>Condition ID　{{ info.condition or '—' }}<br>{{ g.slug }}</p></details>
+{% if g.input %}<details><summary>同场共享输入 · 行情与指标</summary><pre>{{ g.input }}</pre></details>{% endif %}
+</details>
+{% else %}<div class="panel muted">当前筛选范围内暂无预测场次。</div>{% endfor %}
+{% macro link(n) %}{{ url_for('llm_page',period=period,version=version,days=days,view=view,page=n,_anchor='history') }}{% endmacro %}
+<div class="pager">{% if page>1 %}<a href="{{ link(page-1) }}">← 较新场次</a>{% endif %}<span>第 {{ page }} / {{ pages }} 页</span>{% if page<pages %}<a href="{{ link(page+1) }}">较早场次 →</a>{% endif %}</div>
+{% endif %}
 </main>
 <script>
 for (const cell of document.querySelectorAll('[data-time]')) cell.textContent = new Date(Number(cell.dataset.time)*1000).toLocaleString();
-setTimeout(() => location.reload(), 30000);
+const budget = document.getElementById('budget'), cap = document.getElementById('cap');
+function recalculate(){
+  for(const box of document.querySelectorAll('.fill')){
+    const amount = budget.valueAsNumber, limit = cap.value ? cap.valueAsNumber/100 : 1;
+    if(!(amount>0 && budget.validity.valid && cap.validity.valid)){
+      box.textContent='请检查金额和限价';
+      continue;
+    }
+    let spent=0, shares=0;
+    for(const [price,size] of JSON.parse(box.dataset.asks)){
+      if(price>limit || amount-spent<1e-9) break;
+      const take=Math.min(size,(amount-spent)/price);
+      shares+=take;
+      spent+=take*price;
+    }
+    if(!shares || shares<Number(box.dataset.min)-1e-9){
+      box.textContent=shares?'低于最小单量，不计试算盈亏':'限价内无可买深度';
+      continue;
+    }
+    const pnl=box.dataset.win===''?'待结算':'$'+(shares*Number(box.dataset.win)-spent).toFixed(2);
+    box.textContent='FAK · '+shares.toFixed(2)+' 份 × '+(100*spent/shares).toFixed(2)+'¢ · 已用 $'+spent.toFixed(2)+' · 余 $'+(amount-spent).toFixed(2)+' · 毛盈亏 '+pnl;
+  }
+}
+for(const field of [budget,cap]){
+  if(!field) continue;
+  try { field.value=sessionStorage.getItem('llm-'+field.id) ?? field.value; } catch {}
+  field.addEventListener('input',()=>{
+    try { sessionStorage.setItem('llm-'+field.id,field.value); } catch {}
+    recalculate();
+  });
+}
+recalculate();
+setInterval(()=>{
+  if(!document.hidden && !document.querySelector('details[open],input:focus,select:focus') && !getSelection().toString()) location.reload();
+},30000);
 </script>
 {% endblock %}

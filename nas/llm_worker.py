@@ -121,8 +121,12 @@ def predict(model, messages, market):
             data = reply.json()
         raw = data["choices"][0]["message"]["content"]
         decision, confidence, reason, bias = validate(raw)
-    except (KeyError, IndexError, ValueError, TypeError):
+    except (KeyError, IndexError, ValueError, TypeError) as exc:
         status = "invalid"
+        reason = {"decision": "决策缺失或无效", "inconsistent bias and decision": "倾向缺失或与决策不符",
+                  "confidence": "置信度格式或范围错误",
+                  "reason": f"依据为空、格式错误或超过 {MAX_REASON_CHARS} 字"}.get(
+                      str(exc), "响应缺少有效 JSON 或必要字段")
     finally:
         if aliyun:
             reply.close()
@@ -131,7 +135,7 @@ def predict(model, messages, market):
         status = "late"
     if status == "ok" and decision != "SKIP":
         try:
-            book = MarketFeeds().book(market["tokens"][decision.title()])
+            book = public_feeds().book(market["tokens"][decision.title()])
             quote = encode(book)
         except Exception as exc:
             logging.warning("quote unavailable: %s", type(exc).__name__)
@@ -180,10 +184,13 @@ def settle(db, feeds, now):
         if int(time.time()) // 3600 > now // 3600:
             break
         try:
-            answer = feeds.result(json.loads(row["market"]))
+            market = json.loads(row["market"])
+            answer = feeds.result(market)
             if answer:
                 with db:
-                    db.execute("UPDATE markets SET winner=? WHERE slug=?", (answer[0].upper(), row["slug"]))
+                    market.update(closed=True, resolved_at=answer[1])
+                    db.execute("UPDATE markets SET winner=?,market=? WHERE slug=?",
+                               (answer[0].upper(), encode(market), row["slug"]))
         except Exception as exc:
             logging.warning("settlement %s: %s", row["slug"], type(exc).__name__)
 
@@ -221,9 +228,17 @@ def tick(db, feeds, models, now, *, pool=None, jobs=None):
         return "未能获取市场 · " + ", ".join(failed)
 
 
+def public_feeds():
+    feeds = MarketFeeds()
+    proxy = os.getenv("LLM_FEEDS_PROXY")
+    if proxy:
+        feeds.session.proxies.update(http=proxy, https=proxy)
+    return feeds
+
+
 def main():
     models = configured_models()
-    db, feeds = open_store(), MarketFeeds()
+    db, feeds = open_store(), public_feeds()
     with db:
         db.execute("UPDATE predictions SET status='interrupted' WHERE status='pending'")
     with ThreadPoolExecutor(max_workers=2 * MAX_MODELS) as pool:

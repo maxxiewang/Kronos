@@ -6,7 +6,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from flask import Flask,jsonify,render_template
+from flask import Flask,jsonify,render_template,request
 from nas.storage import DB_PATH
 from nas.strategies import STRATEGIES
 
@@ -79,6 +79,6 @@ def health():
 def llm_page():
     from nas.llm_store import dashboard
     try:
-        return render_template("llm.html", **dashboard())
+        return render_template("llm.html", **dashboard(filters=request.args))
     except sqlite3.Error:
-        return render_template("llm.html", phase="预测数据库不可用", stats=[], recent=[]), 503
+        return render_template("llm.html", phase="预测数据库不可用", unavailable=True), 503

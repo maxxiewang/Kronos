@@ -220,6 +220,54 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual((new["bias_n"],new["bias_hits"]), (4,2))
             self.assertEqual([(r["band"],r["total"]) for r in report["regimes"]], [(0,2),(1,2),(2,2)])
 
+    def test_market_metadata_is_optional_and_never_decides_the_winner(self):
+        feeds = MarketFeeds()
+        market = dict(slug="s", event_slug="e", condition="c")
+        raw = dict(conditionId="c", slug="s", closed=True, closedTime=NOW,
+                   outcomes='["Down","Up"]', outcomePrices='["0","1"]')
+        event = dict(slug="e", markets=[raw], description="rules",
+                     eventMetadata={"priceToBeat":101, "finalPrice":100})
+        with patch.object(feeds, "get", side_effect=[raw, event]):
+            self.assertEqual(feeds.result(market), ("Up", NOW))
+        self.assertEqual((market["priceToBeat"], market["finalPrice"], market["rules"]), (101,100,"rules"))
+        other = dict(slug="s", condition="c")
+        with patch.object(feeds, "get", side_effect=[raw, event]):
+            self.assertEqual(feeds.result(other), ("Up", NOW))
+            self.assertNotIn("finalPrice", other)
+        with patch.object(feeds, "get", return_value=dict(raw, outcomePrices='["0.5","0.5"]')):
+            self.assertIsNone(feeds.result(market))
+        with patch.object(feeds, "get", return_value=dict(raw, conditionId="different")):
+            with self.assertRaises(ValueError):
+                feeds.result(market)
+
+    def test_common_sample_history_filters_and_pagination(self):
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp)/"paper.db"
+            db = open_store(path)
+            for i in range(14):
+                db.execute("INSERT INTO markets VALUES(?,?,?,0,NULL,NULL,'btc-v4.1',?)",
+                           (str(i), "BTC-1H" if i<13 else "BTC-4H", NOW-i, "UP" if i<12 else None))
+                for name, decision in [("a","UP"),("b","SKIP" if i==1 else "DOWN" if i==2 else "UP")]:
+                    db.execute("INSERT INTO predictions(slug,model,status,decision,response) VALUES(?,?,'ok',?,?)",
+                               (str(i),name,decision,'{"reasoning_content":"private","usage":{"total_tokens":87}}'))
+            db.commit()
+            db.close()
+            report = dashboard(path, dict(period="BTC-1H", page="2"))
+            self.assertEqual([g["slug"] for g in report["games"]], ["12"])
+            self.assertEqual([(r["common_hits"],r["common_n"]) for r in report["stats"]], [(11,11),(10,11)])
+            report = dashboard(path, dict(view="split", page="bad"))
+            self.assertEqual(report["totals"]["n"],14)
+            self.assertEqual(report["count"],1)
+            self.assertEqual(report["games"][0]["slug"],"2")
+            with patch("nas.llm_store.dashboard", return_value=report):
+                html = app.test_client().get("/llm").get_data(as_text=True)
+            self.assertIn("87 tokens", html)
+            self.assertIn("未获取盘口", html)
+            self.assertNotIn("private", html)
+            self.assertEqual(dashboard(path, dict(view="pending"))["count"],2)
+
     def test_v41_reason_length(self):
         for length in (161, 181, 300, 301):
             raw = json.dumps(dict(bias="UP", decision="UP", confidence=53, reason="涨"*length))

@@ -60,9 +60,9 @@ MACD 采用 EMA12 减 EMA26，信号线为 MACD 的 EMA9，柱值为两者之差
 - 每个 UTC 整点起的 240 秒内查询 Polymarket 实际 BTC 1H 和 4H 场次。4H 按市场开盘对齐。不开历史补预测。两个周期同时发现时共用一个行情快照，模型并发请求，最多同时 10 个请求。保持模型默认思考模式，每个模型须在开盘后 240 秒内发出请求，独立等待时间从请求发出起算。nas/.env 中 LLM_MODEL_TIMEOUT_SECONDS 默认 600 秒，连接超时最多 30 秒。达到等待上限或场次结束时仍未收到的结果标为超时，不计入成绩。实时 Worker 在后台并发请求，每轮单独写入已完成结果，继续更新心跳、探测其他场次和查询结算。读取超时限制网络空闲时间，迟到的响应即使返回也不入分。
 - 输入为 Binance BTCUSDT 永续已收盘的 5m、15m、1h、4h 各 12、16、24、18 根 OHLCV，按时间正序。4h 从本次开盘向前聚合。技术指标含 EMA20/50、RSI14、MACD 12/26/9、ATR14、相对前 20 根均量。
 - 16 个附加数值含 15m、1h、4h 主动买入占比及 OI 变化率，最近已结算资金费率和 7 天分位，4h、24h 区间位置，24h VWAP 偏离，1h、4h 的 ATR/收盘价过去 30 天分位及 ER12，1h 成交量过去 30 天分位。OI 最多滞后 5 分钟。分位使用百分制，ER 在 0 到 1 之间。
-- 模型仅看到任务时间、市场标识、结算来源和行情，不提供盘口、历史战绩或工具。尚未接入实时 Chainlink TWAP 与开盘参考价，不用 Binance 冒充结算价。官方结算按 Gamma 已关闭合约及确定的胜方读取。
+- 模型仅看到任务时间、市场标识、结算来源和行情，不提供盘口、历史战绩或工具。模型输入不含实时 Chainlink TWAP 与开盘参考价，不用 Binance 冒充结算价。官方结算按 Gamma 已关闭合约及确定的胜方读取。
 - 保存位置为 outputs/llm/btc_1h_4h.sqlite3。markets 保存场次、版本、完整请求消息和官方胜方，predictions 保存模型、响应、耗时、返回后查询到的方向盘口和状态。修改特征或提示词时同步更新 nas/llm_input.py 的 VERSION。
-- 每场请求前持久化占位。进程重启会将未完成项标为 interrupted，不重发。超时、无效响应和接口错误单列。命中率分母仅含已结算的有效方向决策。卖一为参考报价，未模拟成交或计算净收益，未接入真实下单。
+- 每场请求前持久化占位。进程重启会将未完成项标为 interrupted，不重发。超时、无效响应和接口错误单列。命中率分母仅含已结算的有效方向决策。卖一为参考报价，未接入真实下单。
 
 ## 离线验证
 
@@ -80,3 +80,25 @@ TMPDIR="$PWD/outputs/llm" .venv/bin/python -m nas.smoke
 回放使用与 Worker 相同的行情处理、输入校验、请求、响应解析、入库和结算函数。模拟网关固定返回 bias=DOWN、decision=SKIP，使用独立临时数据库，不连接付费网关。按数据时间戳截断，不模拟交易所发布延迟。核验的是输入管线和标签匹配，不评估预测胜率、成交或收益。
 
 产物位于 `outputs/llm/binance_polymarket_BTC_1h_4h_20260815_20260821_btc-v4.1/`。audit.csv 为逐场核对表，summary.json 为统计，两个 request.json 为第一组同期开盘场次发送的请求示例。bytes_utf8 是消息 JSON 的字节数。
+
+## Web 同场对比与结算复盘
+
+在独立服务的 `/llm` 查看。顶部按开盘时间、周期和输入版本过滤整页，场次列表的筛选只影响列表。涨跌分歧指同场有效决策同时有 UP 和 DOWN。共同出手按当前筛选范围内同周期、同版本出现过的全部模型计算，至少两家，且都给出有效方向并已结算。更换模型阵容后可缩小日期范围。放弃只核对倾向，失败和超时独立展示。
+
+当前 [BTC 1H](https://polymarket.com/event/btc-updown-1h-1798088400) 与 [BTC 4H](https://polymarket.com/event/btc-updown-4h-1798088400) 比较起止时刻 Chainlink BTC/USD 的 60 秒 TWAP，终值不低于起点判涨。以每场原文为准。发现时保存可用规则与参考价，结算时按事件、市场和 condition ID 核对后补充 Gamma 的 priceToBeat 与 finalPrice。元数据缺失不影响官方兑付判定，旧场次不回填。结算记录时间取 closedTime，缺失时取确认时间。以上复盘信息不进入 V4.1 模型请求。
+
+固定价模拟按每次出手 1 份、成本 $0.50 持有至结算。逐场 FAK 试算按返回后快照、金额和限价从低到高消耗卖盘，余款取消。低于盘口最小单量、缺少快照或到期后拉取的盘口不计算试算盈亏。两者都不扣手续费，不考虑撮合延迟，试算不改变汇总。
+
+## 复用现有 NAS 的 Mihomo
+
+若沿用原 NAS 布局，将本次的 nas/ 放在现有 Kronos/ 下，与 state/、pretrained/ 和原 compose.yaml 同级。单独安全复制已填写的 nas/.env，限制读取权限。只需传输 LLM 部署包内的源码和配置，不必同步本地 outputs/。在 Kronos/ 下运行以下命令。
+
+```sh
+test -f state/kronos.sqlite3 && test -s nas/.env &&
+chmod 600 nas/.env && mkdir -p outputs/llm &&
+docker network inspect hermes-network >/dev/null &&
+docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --profile predict config --quiet &&
+docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --profile predict up -d --build
+```
+
+补充配置将原 state/ 只读挂载到新 Web，只有 Worker 的公开行情、盘口和结算请求使用 Mihomo。模型网关保持原网络设置。首次构建需要 Docker 能拉取 Python 镜像及安装依赖。检查新服务可运行 `docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --profile predict ps`。避免打印未脱敏的 Compose 配置。若使用其他状态目录，先将 KRONOS_STATE_DIR 设为实际绝对路径，同时调整上方文件检查路径。

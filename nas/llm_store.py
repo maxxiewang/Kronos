@@ -54,47 +54,129 @@ METRICS = """
 """
 
 
-def dashboard(path=DB):
+PAGE_SIZE = 12
+GROUPS = """SELECT slug, period, version, start, end, winner,
+    count(*) attempts, sum(status='ok') valid,
+    sum(status='ok' AND decision='UP') ups, sum(status='ok' AND decision='DOWN') downs,
+    sum(status='ok' AND decision='SKIP') skips,
+    sum(status NOT IN ('ok','pending')) errors
+    FROM records GROUP BY slug"""
+
+
+def history(db, slugs, bias):
+    if not slugs:
+        return []
+    games = {}
+    marks = ",".join("?" for _ in slugs)
+    for row in db.execute(f"""
+        SELECT slug,start,end,period,version,winner,market,prompt FROM markets
+        WHERE slug IN ({marks}) ORDER BY start DESC, period, slug""", slugs):
+        game = dict(row)
+        game["info"] = json.loads(game.pop("market") or "{}")
+        messages = json.loads(game.pop("prompt") or "[]")
+        game["input"] = json.dumps(json.loads(messages[1]["content"]), ensure_ascii=False,
+                                   indent=2) if len(messages) > 1 else None
+        game["models"] = []
+        games[row["slug"]] = game
+    for row in db.execute(f"""
+        SELECT slug,model,status,decision,{bias} AS bias,confidence,reason,latency,received,quote,
+            CASE WHEN json_valid(response) THEN json_extract(response,'$.usage.total_tokens') END tokens
+        FROM predictions WHERE slug IN ({marks}) ORDER BY model""", slugs):
+        result = dict(row)
+        result["book"] = json.loads(result.pop("quote") or "{}")
+        games[row["slug"]]["models"].append(result)
+    return list(games.values())
+
+
+def dashboard(path=DB, filters=None):
+    filters = filters or {}
+    period = filters.get("period", "")
+    days = filters.get("days", "")
+    version = filters.get("version", "")
+    if period not in ("BTC-1H", "BTC-4H"):
+        period = ""
+    if days not in ("1", "7", "30"):
+        days = ""
+    views = {"split": "ups>0 AND downs>0", "pending": "winner IS NULL",
+             "done": "winner IS NOT NULL", "skip": "skips>0", "error": "errors>0"}
+    view = filters.get("view", "")
+    if view not in views:
+        view = ""
+    result = dict(phase="尚未启动", stats=[], regimes=[], games=[], totals={}, versions=[],
+                  period=period, days=days, view=view, version="", page=1, pages=1, count=0)
     if not path.exists():
-        return dict(phase="尚未启动", stats=[], regimes=[], recent=[])
+        return result
     db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:
+        db.execute("BEGIN")
         beat = db.execute("SELECT * FROM heartbeat").fetchone()
-        # Old read-only deployments may still be waiting for the worker migration.
+        result["phase"] = beat["phase"] if beat else "等待心跳"
+        if beat and time.time()-beat["updated"] > OPEN_WINDOW_SECONDS + 60:
+            result["phase"] = "心跳超时"
+        result["versions"] = [r[0] for r in db.execute("SELECT DISTINCT version FROM markets ORDER BY version DESC")]
+        conditions = ["1"]
+        args = []
+        if period:
+            conditions.append("period=?")
+            args.append(period)
+        if version in result["versions"]:
+            result["version"] = version
+            conditions.append("version=?")
+            args.append(version)
+        if days:
+            conditions.append("start>=?")
+            args.append(time.time()-86400*int(days))
         bias = "bias" if has_bias(db) else "NULL"
-        source = f"""SELECT model,period,version,start,status,decision,winner,{bias} AS bias,slug
-                     FROM predictions JOIN markets USING(slug)"""
-        stats = db.execute(f"""
-            WITH records AS ({source}), runs AS (
+        source = f"""SELECT model,period,version,start,end,status,decision,winner,{bias} AS bias,slug,latency
+                     FROM predictions JOIN markets USING(slug) WHERE {' AND '.join(conditions)}"""
+        result["stats"] = db.execute(f"""
+            WITH records AS ({source}), games AS ({GROUPS}), roster AS (
+                SELECT period,version,count(DISTINCT model) members FROM records GROUP BY period,version
+            ), runs AS (
                 SELECT *, sum(CASE WHEN status='ok' AND decision='SKIP' THEN 0 ELSE 1 END)
                     OVER (PARTITION BY model,period,version ORDER BY start,slug) AS run
                 FROM records
             ), streaks AS (
                 SELECT *, count(CASE WHEN status='ok' AND decision='SKIP' THEN 1 END)
                     OVER (PARTITION BY model,period,version,run) AS streak FROM runs
+            ), compared AS (
+                SELECT streaks.*, members>1 AND games.ups+games.downs=members
+                    AND games.winner IS NOT NULL AS common
+                FROM streaks JOIN games USING(slug) JOIN roster ON
+                    roster.period=games.period AND roster.version=games.version
             )
-            SELECT model,period,version,max(streak) longest_skip,{METRICS}
-            FROM streaks GROUP BY model,period,version ORDER BY period,model,version""").fetchall()
-        regimes = db.execute(f"""
+            SELECT model,period,version,max(streak) longest_skip,{METRICS},
+                sum(common) common_n, sum(CASE WHEN common AND decision=winner THEN 1 ELSE 0 END) common_hits,
+                avg(CASE WHEN status='ok' THEN latency END) latency
+            FROM compared GROUP BY model,period,version ORDER BY period,version,model""", args).fetchall()
+        result["regimes"] = db.execute(f"""
             WITH records AS ({source}), ranked AS (
                 SELECT slug, json_extract(json_extract(prompt,'$[1].content'),
                     CASE period WHEN 'BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
                                 ELSE '$.context.environment.4h.atr_ratio_percentile_30d' END) AS pct
-                FROM markets WHERE version IN ('btc-v4','btc-v4.1')
+                FROM markets WHERE version IN ('btc-v4','btc-v4.1') AND slug IN (SELECT slug FROM records)
             )
             SELECT model,period,version,CASE WHEN pct<25 THEN 0 WHEN pct<75 THEN 1 ELSE 2 END band,
                    {METRICS}
             FROM records JOIN ranked USING(slug) WHERE pct IS NOT NULL
-            GROUP BY model,period,version,band ORDER BY period,model,version,band""").fetchall()
-        recent = db.execute(f"""
-            SELECT start,period,model,version,status,decision,{bias} AS bias,confidence,reason,latency,winner,
-                   json_extract(quote,'$.ask') ask
-            FROM predictions JOIN markets USING(slug)
-            ORDER BY start DESC,period,model LIMIT 80""").fetchall()
-        phase = beat["phase"] if beat else "等待心跳"
-        if beat and time.time()-beat["updated"] > OPEN_WINDOW_SECONDS + 60:
-            phase = "心跳超时"
-        return dict(phase=phase, stats=stats, regimes=regimes, recent=recent)
+            GROUP BY model,period,version,band ORDER BY period,version,model,band""", args).fetchall()
+        grouped = f"WITH records AS ({source}), games AS ({GROUPS})"
+        where = views.get(view, "1")
+        result["totals"] = db.execute(grouped+f"""
+            SELECT count(*) n,count(winner) done,sum(ups>0 AND downs>0) split,
+                   sum(skips=attempts) skipped,sum(errors) errors,sum(attempts) attempts,
+                   count(CASE WHEN {where} THEN 1 END) filtered FROM games""", args).fetchone()
+        result["count"] = result["totals"]["filtered"]
+        result["pages"] = max(1, (result["count"]+PAGE_SIZE-1)//PAGE_SIZE)
+        try:
+            result["page"] = max(1, min(result["pages"], int(filters.get("page", 1))))
+        except ValueError:
+            pass
+        slugs = db.execute(grouped+f""" SELECT slug FROM games WHERE {where}
+            ORDER BY start DESC,period,slug LIMIT ? OFFSET ?""",
+            [*args, PAGE_SIZE, PAGE_SIZE*(result["page"]-1)])
+        result["games"] = history(db, [r[0] for r in slugs], bias)
+        return result
     finally:
         db.close()

@@ -1,0 +1,20 @@
+# Optional overlay for the existing NAS layout: state/ beside nas/.
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ${KRONOS_STATE_DIR:-../state}
+        target: /state
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    environment:
+      LLM_FEEDS_PROXY: http://mihomo:7890
+    networks:
+      - default
+      - mihomo
+networks:
+  mihomo:
+    external: true
+    name: hermes-network
