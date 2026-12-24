@@ -6,10 +6,10 @@ import unittest
 from unittest.mock import patch, Mock
 
 from nas.dashboard import app
-from nas.llm_context import MarketFeeds
+from nas.llm_context import MarketFeeds, FIELDS, indicators, latest_cross, rising_lows
 from nas.llm_input import messages_for
 from nas.llm_store import dashboard, open_store
-from nas.llm_worker import tick, settle, validate, predict
+from nas.llm_worker import configured_models, tick, settle, validate, predict
 
 NOW = int(time.time()) // 3600 * 3600
 
@@ -34,6 +34,49 @@ class Fixture(MarketFeeds):
 
 
 class ServiceTests(unittest.TestCase):
+    @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://t.invalid/v1",
+                LLM_API_KEY="t-key", LLM_MODELS="deepseek/deepseek-flash,glm-5.3-flash",
+                DASHSCOPE_BASE_URL="https://a.invalid/compatible-mode/v1",
+                DASHSCOPE_MODELS="qwen4-max,qwen3.8-flash")
+    @patch("nas.llm_worker.time.time", return_value=NOW+5)
+    @patch("nas.llm_worker.requests.post")
+    def test_gateways(self, post, clock):
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(configured_models(), ["deepseek/deepseek-flash", "glm-5.3-flash"])
+        with patch.dict("os.environ", DASHSCOPE_API_KEY="a-key"):
+            models = configured_models()
+            self.assertEqual(len(models), 4)
+            market = Fixture().current_market("BTC-1H", NOW)
+            messages = messages_for(market, Fixture().context(NOW))
+            content = json.dumps(dict(decision="SKIP", confidence=None, reason="冲突"), ensure_ascii=False)
+            events = [
+                {"choices":[{"delta":{"reasoning_content":"private"}}]},
+                {"choices":[{"delta":{"content":content[:10]}}]},
+                {"choices":[{"delta":{"content":content[10:]}, "finish_reason":"stop"}]},
+                {"choices":[], "usage":{"total_tokens":123}},
+            ]
+            lines = [b"data: "+json.dumps(x, ensure_ascii=False).encode() for x in events]
+            post.return_value.iter_lines.return_value = lines + [b"data: [DONE]"]
+            post.return_value.json.return_value = {"choices":[{"message":{"content":content}}]}
+            for model in models:
+                result = predict(model, messages, market)
+                self.assertEqual(result[:4], ("ok", "SKIP", None, "冲突"))
+                call = post.call_args
+                self.assertEqual(call.kwargs["json"]["messages"], messages)
+                aliyun = model.startswith("qwen")
+                base = "https://a.invalid/compatible-mode/v1" if aliyun else "https://t.invalid/v1"
+                self.assertEqual(call.args[0], base+"/chat/completions")
+                self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer a-key" if aliyun else "Bearer t-key")
+                if aliyun:
+                    self.assertTrue(call.kwargs["json"]["stream"])
+                    self.assertEqual(json.loads(result[-1])["usage"]["total_tokens"], 123)
+                    self.assertNotIn("private", result[-1])
+            post.return_value.iter_lines.return_value = lines[:2]
+            self.assertEqual(predict("qwen4-max", messages, market)[0], "invalid")
+            with patch.dict("os.environ", DASHSCOPE_MODELS="glm-5.3-flash"):
+                with self.assertRaises(SystemExit):
+                    configured_models()
+
     def test_snapshot(self):
         s = Fixture().context(NOW)
         self.assertEqual(sum(map(len, s["bars_oldest_first"].values())), 70)
@@ -42,6 +85,38 @@ class ServiceTests(unittest.TestCase):
         self.assertAlmostEqual(s["oi_change_pct"]["4h"], 10.6195)
         self.assertEqual(s["range_position_pct"]["4h"], 50)
         json.dumps(s, allow_nan=False)
+
+    def test_indicator_alignment(self):
+        frame = Fixture().bars("1h", NOW, 200)
+        frame["close"] = [100 + (i % 7) / 4 for i in range(len(frame))]
+        frame["volume"] = range(1, len(frame)+1)
+        history, _ = indicators(frame)
+        for index in range(4):
+            prefix = frame.iloc[:len(frame)-3+index]
+            at_close, _ = indicators(prefix)
+            for field in FIELDS:
+                self.assertEqual(history[field][index], at_close[field][-1])
+            self.assertAlmostEqual(history["relative_volume"][index],
+                                   prefix.volume.iloc[-1]/prefix.volume.iloc[-21:-1].mean(), places=5)
+        self.assertEqual(Fixture().context(NOW)["indicator_offsets"], ["T-3", "T-2", "T-1", "T"])
+
+    def test_state_is_not_a_cross(self):
+        self.assertEqual(latest_cross([12, 13], [10, 11]), "none")
+        self.assertEqual(latest_cross([117.59, 118.85], [139.80, 135.61]), "none")
+        self.assertEqual(latest_cross([9, 11], [10, 10]), "up")
+        self.assertEqual(latest_cross([11, 9], [10, 10]), "down")
+        self.assertEqual(rising_lows([[0, 0, x] for x in [46880, 47080, 46975, 47109]]), 1)
+
+    def test_invalid_indicator_history(self):
+        feeds = Fixture()
+        market = feeds.current_market("BTC-1H", NOW)
+        for field, invalid in (("ema20", [1, 2, 3]), ("histogram", [1]*4),
+                               ("signal", [float("nan")]*4), ("macd_cross_signal_at_T", "up"),
+                               ("consecutive_higher_lows", 3)):
+            s = feeds.context(NOW)
+            s["indicators"]["1h"][field] = invalid
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                messages_for(market, s)
 
     def test_input_contract(self):
         feeds = Fixture()

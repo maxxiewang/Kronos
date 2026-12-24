@@ -11,6 +11,29 @@ def percentile(series):
     return round(100 * series.rank(pct=True).iloc[-1], 2)
 
 
+OFFSETS = ("T-3", "T-2", "T-1", "T")
+FIELDS = ("ema20", "ema50", "rsi14", "macd", "signal", "histogram", "atr14", "relative_volume")
+
+
+def latest_cross(fast, slow):
+    prev, now = fast[-2]-slow[-2], fast[-1]-slow[-1]
+    if prev <= 0 < now:
+        return "up"
+    if prev >= 0 > now:
+        return "down"
+    return "none"
+
+
+def rising_lows(rows):
+    """Count consecutive increases ending at the last candle, within visible OHLCV."""
+    count = 0
+    for i in range(len(rows)-1, 0, -1):
+        if rows[i][2] <= rows[i-1][2]:
+            break
+        count += 1
+    return count
+
+
 def indicators(frame):
     c, h, low = frame.close, frame.high, frame.low
     delta = c.diff()
@@ -19,21 +42,29 @@ def indicators(frame):
     macd = ema(c, 12) - ema(c, 26)
     atr = smooth(pd.concat([h, c.shift()], axis=1).max(axis=1)
                  - pd.concat([low, c.shift()], axis=1).min(axis=1))
-    scale = smooth(delta.abs()).iloc[-1]
-    values = dict(ema20=ema(c, 20).iloc[-1], ema50=ema(c, 50).iloc[-1],
-                  rsi14=100 * smooth(delta.clip(lower=0)).iloc[-1] / scale if scale else 50,
-                  macd=macd.iloc[-1], signal=ema(macd, 9).iloc[-1], atr14=atr.iloc[-1],
-                  relative_volume=frame.volume.iloc[-1] / frame.volume.iloc[-21:-1].mean())
-    return {k: round(float(v), 5) for k, v in values.items()}, atr / c
+    signal = ema(macd, 9)
+    scale = smooth(delta.abs())
+    rsi = (100 * smooth(delta.clip(lower=0)) / scale).mask(scale == 0, 50)
+    # Calculate on the full warm-up history, then retain the last four closed bars.
+    values = dict(ema20=ema(c, 20), ema50=ema(c, 50), rsi14=rsi,
+                  macd=macd, signal=signal, histogram=macd-signal, atr14=atr,
+                  relative_volume=frame.volume / frame.volume.shift(1).rolling(20).mean())
+    history = {k: v.tail(len(OFFSETS)).round(5).tolist() for k, v in values.items()}
+    history["ema20_cross_ema50_at_T"] = latest_cross(history["ema20"], history["ema50"])
+    history["macd_cross_signal_at_T"] = latest_cross(history["macd"], history["signal"])
+    return history, atr / c
 
 
 def build(frames, oi, funding):
     result = {"source": "Binance USD-M BTCUSDT", "columns": "open high low close volume",
-              "bars_oldest_first": {}, "latest": {}, "environment": {}}
+              "bars_oldest_first": {}, "indicator_offsets": list(OFFSETS),
+              "indicators": {}, "environment": {}}
     for key, count in COUNTS.items():
         frame = frames[key]
         result["bars_oldest_first"][key] = frame[["open", "high", "low", "close", "volume"]].tail(count).values.tolist()
-        result["latest"][key], atr_ratio = indicators(frame)
+        history, atr_ratio = indicators(frame)
+        history["consecutive_higher_lows"] = rising_lows(result["bars_oldest_first"][key])
+        result["indicators"][key] = history
         if key in ("1h", "4h"):
             prices = frame.close.tail(13)
             distance = prices.diff().abs().sum()

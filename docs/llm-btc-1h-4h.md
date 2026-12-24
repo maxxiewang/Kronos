@@ -23,7 +23,14 @@ docker compose -f nas/llm.compose.yaml up -d --build web
 
 ## 启用实时预测
 
-在 nas/.env 中设置 LLM_BASE_URL（网关的 HTTPS API 根地址，含版本路径，程序追加 /chat/completions）、LLM_API_KEY 和 LLM_MODELS（用英文逗号分隔的 1 至 5 个实际模型 ID）。需确认网关支持 Chat Completions 且返回 choices[0].message.content 文本。不要将密钥提交到 Git。启动后会产生模型费用。保持一个 Worker 实例。
+在 nas/.env 中分别设置两个网关。只有模型列表和密钥均已填写的网关才启用。最多共 5 个模型，模型 ID 不得重复。程序自动追加 /chat/completions。不要将密钥提交到 Git。启动后会产生模型费用。保持一个 Worker 实例。
+
+| 网关 | 地址 | 密钥 | 模型 |
+|---|---|---|---|
+| 腾讯 TokenHub | LLM_BASE_URL | LLM_API_KEY | LLM_MODELS |
+| 阿里云百炼 | DASHSCOPE_BASE_URL | DASHSCOPE_API_KEY | DASHSCOPE_MODELS |
+
+百炼默认使用北京地域在线推理地址。填入同地域的普通百炼 API Key 即可启用 qwen4-max 和 qwen3.8-flash。也可以使用百炼控制台显示的业务空间专属地址，保留 /compatible-mode/v1。参见[百炼 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/)。两家共享同一场次的 V3 消息、模型默认思考设置和截止时间。百炼请求采用流式传输，仅拼接最终回答并保存用量，缺少完成标志的响应不计入命中率。仅修改 .env 后也需重新创建独立 LLM Worker 才能加载新配置。
 
 ```sh
 docker compose -f nas/llm.compose.yaml --profile predict up -d --build worker
@@ -31,7 +38,11 @@ docker compose -f nas/llm.compose.yaml logs -f worker
 docker compose -f nas/llm.compose.yaml stop worker
 ```
 
-## btc-v2 口径
+## btc-v3 口径
+
+自 btc-v3 起，原 latest 单点字段改为 indicators。5m、15m、1h、4h 各自按 T-3、T-2、T-1、T 提供最近四根已收盘 K 线的指标。T 是本场开盘前最后一根。先用完整预热窗口计算，再截取末四项。相对成交量逐根除以前 20 根均量，不包含本根。
+
+MACD 采用 EMA12 减 EMA26，信号线为 MACD 的 EMA9，柱值为两者之差，不乘 2。EMA20 对 EMA50、MACD 对信号线各有一个最新交叉字段。按展示精度，前差值小于等于零、最新差值大于零记 up，反之记 down，其余为 none。consecutive_higher_lows 只统计输入窗口末尾连续严格抬高的低点次数，遇相等或下降即停止。旧版记录保留原版本，按版本独立统计。
 
 - 每个 UTC 整点起的 120 秒内查询 Polymarket 实际 BTC 1H 和 4H 场次。4H 按市场开盘对齐。不开历史补预测。两个周期同时发现时共用一个行情快照，模型并发请求，最多同时 10 个请求。保持模型默认思考模式，读取超时按距开盘后 120 秒的剩余时间设置，逾期响应不计入成绩。
 - 输入为 Binance BTCUSDT 永续已收盘的 5m、15m、1h、4h 各 12、16、24、18 根 OHLCV，按时间正序。4h 从本次开盘向前聚合。技术指标含 EMA20/50、RSI14、MACD 12/26/9、ATR14、相对前 20 根均量。
@@ -55,4 +66,4 @@ TMPDIR="$PWD/outputs/llm" .venv/bin/python -m nas.smoke
 
 回放使用与 Worker 相同的行情处理、输入校验、请求、响应解析、入库和结算函数。模拟网关固定返回 SKIP，使用独立临时数据库，不连接付费网关。按数据时间戳截断，不模拟交易所发布延迟。核验的是输入管线和标签匹配，不评估预测胜率、成交或收益。
 
-产物位于 `outputs/llm/binance_polymarket_BTC_1h_4h_20260815_20260821_btc-v2/`。audit.csv 为逐场核对表，summary.json 为统计，两个 request.json 为第一组同期开盘场次发送的请求示例。bytes_utf8 是消息 JSON 的字节数。
+产物位于 `outputs/llm/binance_polymarket_BTC_1h_4h_20260815_20260821_btc-v3/`。audit.csv 为逐场核对表，summary.json 为统计，两个 request.json 为第一组同期开盘场次发送的请求示例。bytes_utf8 是消息 JSON 的字节数。
