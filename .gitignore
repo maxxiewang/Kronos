@@ -64,6 +64,7 @@ logs/
 
 # Environment
 .env
+llm.env
 .venv
 env/
 venv/

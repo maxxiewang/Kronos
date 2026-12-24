@@ -8,7 +8,8 @@ import time
 import requests
 
 from nas.llm_context import MarketFeeds
-from nas.llm_input import MAX_REASON_CHARS, VERSION, messages_for
+from nas.llm_input import VERSION, messages_for
+from nas.llm_response import ERRORS, validate
 from nas.llm_limits import MODEL_TIMEOUT_SECONDS, OPEN_WINDOW_SECONDS
 from nas.llm_store import encode, open_store
 
@@ -69,27 +70,6 @@ def read_dashscope(reply, deadline):
     return result
 
 
-def validate(raw):
-    # Some gateways wrap an otherwise valid JSON object in one Markdown block.
-    if isinstance(raw, str):
-        lines = raw.strip().splitlines()
-        if len(lines) >= 3 and lines[0].lower() in ("```json", "```") and lines[-1] == "```":
-            raw = "\n".join(lines[1:-1])
-    data = json.loads(raw)
-    if not isinstance(data, dict) or data.get("decision") not in ("UP", "DOWN", "SKIP"):
-        raise ValueError("decision")
-    bias = data.get("bias")
-    if bias not in ("UP", "DOWN") or data["decision"] not in (bias, "SKIP"):
-        raise ValueError("inconsistent bias and decision")
-    score = data.get("confidence")
-    if score is not None and (type(score) is not int or not 0 <= score <= 100):
-        raise ValueError("confidence")
-    reason = data.get("reason")
-    if not isinstance(reason, str) or not 0 < len(reason.strip()) <= MAX_REASON_CHARS:
-        raise ValueError("reason")
-    return data["decision"], score, reason.strip(), bias
-
-
 def predict(model, messages, market):
     start = time.time()
     deadline = min(start + MODEL_TIMEOUT_SECONDS, market["end"])
@@ -123,10 +103,7 @@ def predict(model, messages, market):
         decision, confidence, reason, bias = validate(raw)
     except (KeyError, IndexError, ValueError, TypeError) as exc:
         status = "invalid"
-        reason = {"decision": "决策缺失或无效", "inconsistent bias and decision": "倾向缺失或与决策不符",
-                  "confidence": "置信度格式或范围错误",
-                  "reason": f"依据为空、格式错误或超过 {MAX_REASON_CHARS} 字"}.get(
-                      str(exc), "响应缺少有效 JSON 或必要字段")
+        reason = ERRORS.get(str(exc), "响应缺少有效 JSON 或必要字段")
     finally:
         if aliyun:
             reply.close()

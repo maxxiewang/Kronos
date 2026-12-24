@@ -269,13 +269,71 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(dashboard(path, dict(view="pending"))["count"],2)
 
     def test_v41_reason_length(self):
-        for length in (161, 181, 300, 301):
+        for length in (161, 181, 300, 301, 316, 1200):
             raw = json.dumps(dict(bias="UP", decision="UP", confidence=53, reason="涨"*length))
-            if length <= 300:
-                self.assertEqual(len(validate(raw)[2]), length)
-            else:
-                with self.assertRaises(ValueError):
-                    validate(raw)
+            self.assertEqual(validate(raw), ("UP", 53, "涨"*length, "UP"))
+        for reason, error in [(None,"missing reason"), ([], "reason type"), ("  ", "blank reason")]:
+            with self.assertRaisesRegex(ValueError, error):
+                validate(json.dumps(dict(bias="UP", decision="UP", reason=reason)))
+
+    @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://example.invalid/v1",
+                LLM_API_KEY="fake", LLM_MODELS="deepseek/deepseek-flash,glm-5.3-flash",
+                CCAPI_BASE_URL="https://cc.invalid/v1", CCAPI_API_KEY="fake", CCAPI_MODELS="gpt-6.2-sol")
+    @patch("nas.llm_worker.time.time", return_value=NOW+10)
+    @patch.object(MarketFeeds, "book", return_value={"ask":0.51})
+    @patch("nas.llm_worker.requests.post")
+    def test_long_answers_all_models(self, post, book, clock):
+        reason = "分析依据"*2500
+        content = json.dumps(dict(bias="UP", decision="UP", confidence=61, reason=reason))
+        reply = {"choices":[{"message":{"content":content}}]}
+        post.return_value.json.return_value = reply
+        post.return_value.text = json.dumps(reply)
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp)/"predict.db"
+            db = open_store(path)
+            try:
+                feeds = Fixture()
+                tick(db, feeds, configured_models(), NOW+1)
+                settle(db, feeds, NOW+15000)
+                self.assertEqual(post.call_count, 6)
+                self.assertEqual(book.call_count, 6)
+                for call in post.call_args_list:
+                    self.assertIn("不超过300字", call.kwargs["json"]["messages"][0]["content"])
+                report = dashboard(path)
+                self.assertEqual(sum(r["hits"] for r in report["stats"]), 6)
+                for game in report["games"]:
+                    for row in game["models"]:
+                        self.assertEqual((row["status"],row["reason"],row["book"]["ask"]), ("ok",reason,0.51))
+            finally:
+                db.close()
+
+    def test_long_reason_history(self):
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp)/"long.db"
+            db = open_store(path)
+            db.execute("INSERT INTO markets VALUES('s','BTC-1H',1,2,NULL,NULL,'btc-v4.1','UP')")
+            reason = "涨"*316
+            raw = json.dumps(dict(bias="UP", decision="UP", reason=reason))
+            content = "```json\n"+raw+"\n```"
+            response = json.dumps({"choices":[{"message":{"content":content, "reasoning_content":"private"}}]})
+            db.execute("INSERT INTO predictions(slug,model,status,reason,response) VALUES('s','old','invalid',?,?)",
+                       ("依据为空、格式错误或超过 300 字", response))
+            db.execute("INSERT INTO predictions(slug,model,status,decision,bias,reason) VALUES('s','new','ok','UP','UP',?)",
+                       (reason,))
+            db.commit()
+            db.close()
+            report = dashboard(path)
+            self.assertEqual(sum(r["hits"] for r in report["stats"]), 1)
+            self.assertEqual(sum(r["errors"] for r in report["stats"]), 1)
+            with patch("nas.llm_store.dashboard", return_value=report):
+                html = app.test_client().get("/llm").get_data(as_text=True)
+            self.assertIn("依据共 316 字", html)
+            self.assertIn("展开完整依据 · 316 字", html)
+            self.assertNotIn("private", html)
 
     @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://example.invalid/v1",
                 LLM_API_KEY="fake", LLM_MODELS="test")

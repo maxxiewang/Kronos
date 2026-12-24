@@ -152,7 +152,9 @@ tbody tr:hover{background:var(--control-hover)}
 <div class="rowline"><strong>{{ r.model }}</strong><b>{{ decision(r,g.winner) }}</b></div>
 <small>返回 {{ moment(r.received) }} · {{ '%.2fs'|format(r.latency) if r.latency is not none else '—' }} · {{ r.tokens or '—' }} tokens</small>
 {% if r.status=='ok' %}<small>倾向 {{ side.get(r.bias,'—') }} · 自报置信度 {{ r.confidence|string ~ '%' if r.confidence is not none else '—' }}</small>{% endif %}
-<p>{{ r.reason or errors.get(r.status,'未提供依据') }}</p>
+{% if r.long_reason %}
+<details><summary>展开完整依据 · {{ r.reason|length }} 字</summary><p>{{ r.reason }}</p></details>
+{% else %}<p>{{ r.reason or errors.get(r.status,'未提供依据') }}</p>{% endif %}
 {% if trade %}
 <div>50¢ 盈亏 ($)　{{ money(0.5 if g.winner==r.decision else -0.5) if g.winner else '待结算' }}</div>
 {% if r.book %}

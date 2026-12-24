@@ -3,10 +3,10 @@ from datetime import datetime, timezone
 import math
 
 from nas.llm_context import COUNTS, FIELDS, OFFSETS, latest_cross, rising_lows
+from nas.llm_response import MAX_REASON_CHARS
 from nas.llm_store import encode
 
 VERSION = "btc-v4.1"
-MAX_REASON_CHARS = 300
 SYSTEM = f"""你只判断本场 BTC 合约结束时相对于本场开盘的方向。以 Polymarket 官方规则结算。
 UP 表示涨或持平，DOWN 表示跌。先判断方向倾向 bias，再独立判断是否值得给出方向信号 decision。
 bias 必须在 UP 与 DOWN 中二选一，放弃时也要记录方向倾向。

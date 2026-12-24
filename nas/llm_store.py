@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from nas.llm_limits import OPEN_WINDOW_SECONDS
+from nas.llm_response import MAX_REASON_CHARS, historical_error
 
 DB = Path(os.getenv("LLM_DB", Path(__file__).resolve().parents[1] / "outputs/llm/btc_1h_4h.sqlite3"))
 
@@ -80,9 +81,15 @@ def history(db, slugs, bias):
         games[row["slug"]] = game
     for row in db.execute(f"""
         SELECT slug,model,status,decision,{bias} AS bias,confidence,reason,latency,received,quote,
-            CASE WHEN json_valid(response) THEN json_extract(response,'$.usage.total_tokens') END tokens
+            CASE WHEN json_valid(response) THEN json_extract(response,'$.usage.total_tokens') END tokens,
+            CASE WHEN status='invalid' AND json_valid(response)
+                 THEN json_extract(response,'$.choices[0].message.content') END rejected
         FROM predictions WHERE slug IN ({marks}) ORDER BY model""", slugs):
         result = dict(row)
+        content = result.pop("rejected")
+        if result["status"] == "invalid" and result["reason"] == "依据为空、格式错误或超过 300 字":
+            result["reason"] = historical_error(content) or result["reason"]
+        result["long_reason"] = result["status"] == "ok" and len(result["reason"] or "") > MAX_REASON_CHARS
         result["book"] = json.loads(result.pop("quote") or "{}")
         games[row["slug"]]["models"].append(result)
     return list(games.values())
