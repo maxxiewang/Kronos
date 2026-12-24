@@ -9,7 +9,7 @@ from nas.dashboard import app
 from nas.llm_context import MarketFeeds, FIELDS, indicators, latest_cross, rising_lows
 from nas.llm_input import messages_for
 from nas.llm_store import dashboard, open_store
-from nas.llm_worker import configured_models, tick, settle, validate, predict
+from nas.llm_worker import collect, configured_models, tick, settle, validate, predict
 
 NOW = int(time.time()) // 3600 * 3600
 
@@ -48,7 +48,7 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(len(models), 4)
             market = Fixture().current_market("BTC-1H", NOW)
             messages = messages_for(market, Fixture().context(NOW))
-            content = json.dumps(dict(decision="SKIP", confidence=None, reason="冲突"), ensure_ascii=False)
+            content = json.dumps(dict(bias="DOWN", decision="SKIP", confidence=None, reason="冲突"), ensure_ascii=False)
             events = [
                 {"choices":[{"delta":{"reasoning_content":"private"}}]},
                 {"choices":[{"delta":{"content":content[:10]}}]},
@@ -61,6 +61,7 @@ class ServiceTests(unittest.TestCase):
             for model in models:
                 result = predict(model, messages, market)
                 self.assertEqual(result[:4], ("ok", "SKIP", None, "冲突"))
+                self.assertEqual(result[-1], "DOWN")
                 call = post.call_args
                 self.assertEqual(call.kwargs["json"]["messages"], messages)
                 aliyun = model.startswith("qwen")
@@ -69,11 +70,37 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer a-key" if aliyun else "Bearer t-key")
                 if aliyun:
                     self.assertTrue(call.kwargs["json"]["stream"])
-                    self.assertEqual(json.loads(result[-1])["usage"]["total_tokens"], 123)
-                    self.assertNotIn("private", result[-1])
+                    self.assertEqual(json.loads(result[-2])["usage"]["total_tokens"], 123)
+                    self.assertNotIn("private", result[-2])
             post.return_value.iter_lines.return_value = lines[:2]
             self.assertEqual(predict("qwen4-max", messages, market)[0], "invalid")
             with patch.dict("os.environ", DASHSCOPE_MODELS="glm-5.3-flash"):
+                with self.assertRaises(SystemExit):
+                    configured_models()
+
+    @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://t.invalid/v1",
+                LLM_API_KEY="t-key", LLM_MODELS="deepseek/deepseek-flash,glm-5.3-flash",
+                CCAPI_BASE_URL="https://api-direct.ccapi.us/v1", CCAPI_MODELS="gpt-6.2-sol")
+    @patch("nas.llm_worker.time.time", return_value=NOW+5)
+    @patch("nas.llm_worker.requests.post")
+    def test_ccapi(self, post, clock):
+        market = Fixture().current_market("BTC-1H", NOW)
+        messages = messages_for(market, Fixture().context(NOW))
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(len(configured_models()), 2)
+        with self.assertRaises(ValueError):
+            predict("gpt-6.2-sol", messages, market)
+        post.assert_not_called()
+        with patch.dict("os.environ", CCAPI_API_KEY="cc-key"):
+            self.assertEqual(configured_models(), ["deepseek/deepseek-flash","glm-5.3-flash","gpt-6.2-sol"])
+            content = json.dumps(dict(bias="UP", decision="SKIP", confidence=52, reason="冲突"))
+            post.return_value.json.return_value = {"choices":[{"message":{"content":content}}]}
+            self.assertEqual(predict("gpt-6.2-sol", messages, market)[:2], ("ok", "SKIP"))
+            request = post.call_args
+            self.assertEqual(request.args[0], "https://api-direct.ccapi.us/v1/chat/completions")
+            self.assertEqual(request.kwargs["headers"]["Authorization"], "Bearer cc-key")
+            self.assertEqual(request.kwargs["json"], dict(model="gpt-6.2-sol", messages=messages))
+            with patch.dict("os.environ", CCAPI_MODELS="glm-5.3-flash"):
                 with self.assertRaises(SystemExit):
                     configured_models()
 
@@ -147,11 +174,106 @@ class ServiceTests(unittest.TestCase):
             post.assert_not_called()
 
     def test_exact_json_block(self):
-        block = '```json\n{"decision":"UP","confidence":58,"reason":"test"}\n```'
-        self.assertEqual(validate(block), ("UP", 58, "test"))
+        block = '```json\n{"bias":"UP","decision":"UP","confidence":58,"reason":"test"}\n```'
+        self.assertEqual(validate(block), ("UP", 58, "test", "UP"))
         for invalid in ("extra"+block, block+"extra", block+"\n"+block):
             with self.assertRaises(ValueError):
                 validate(invalid)
+
+    def test_bias_required_even_for_skip(self):
+        for bias, decision in [(None, "SKIP"), ("SKIP", "SKIP"), ("UP", "DOWN"), ("DOWN", "UP")]:
+            with self.assertRaises(ValueError):
+                validate(json.dumps(dict(bias=bias, decision=decision, reason="test")))
+        self.assertEqual(validate('{"bias":"DOWN","decision":"SKIP","confidence":58,"reason":"冲突"}'),
+                         ("SKIP", 58, "冲突", "DOWN"))
+
+    def test_skip_metrics_and_old_database(self):
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp)/"isolated.db"
+            db = open_store(path)
+            db.execute("ALTER TABLE predictions DROP COLUMN bias")
+            db.execute("INSERT INTO markets VALUES('old','BTC-1H',1,2,NULL,NULL,'btc-v3','UP')")
+            db.execute("INSERT INTO predictions(slug,model,status,decision) VALUES('old','m','ok','SKIP')")
+            db.commit()
+            db.close()
+            self.assertEqual(dashboard(path)["stats"][0]["bias_n"], 0)
+            db = open_store(path)
+            cases = [("UP","UP","UP","ok"), ("SKIP","UP","DOWN","ok"),
+                     ("SKIP","DOWN","DOWN","ok"), ("DOWN","DOWN","UP","late"),
+                     ("SKIP","DOWN",None,"ok"), ("DOWN","DOWN","UP","ok")]
+            for i,(decision,bias,winner,status) in enumerate(cases):
+                ctx = {"environment":{"1h":{"atr_ratio_percentile_30d":[12,24,25,74,75,98][i]}}}
+                prompt = json.dumps([{}, {"content":json.dumps({"context":ctx})}])
+                db.execute("INSERT INTO markets VALUES(?,'BTC-1H',?,0,NULL,?,'btc-v4',?)",
+                           (str(i), i, prompt, winner))
+                db.execute("INSERT INTO predictions(slug,model,status,decision,bias) VALUES(?,'m',?,?,?)",
+                           (str(i),status,decision,bias))
+            db.commit()
+            db.close()
+            report = dashboard(path)
+            old, new = report["stats"]
+            self.assertEqual((old["skips"],old["bias_n"]), (1,0))
+            self.assertEqual((new["valid"],new["skips"],new["longest_skip"]), (5,3,2))
+            self.assertEqual((new["settled"],new["hits"],new["skip_n"],new["skip_hits"]), (2,1,2,1))
+            self.assertEqual((new["bias_n"],new["bias_hits"]), (4,2))
+            self.assertEqual([(r["band"],r["total"]) for r in report["regimes"]], [(0,2),(1,2),(2,2)])
+
+    def test_v41_reason_length(self):
+        for length in (161, 181, 300, 301):
+            raw = json.dumps(dict(bias="UP", decision="UP", confidence=53, reason="涨"*length))
+            if length <= 300:
+                self.assertEqual(len(validate(raw)[2]), length)
+            else:
+                with self.assertRaises(ValueError):
+                    validate(raw)
+
+    @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://example.invalid/v1",
+                LLM_API_KEY="fake", LLM_MODELS="test")
+    @patch("nas.llm_worker.requests.post")
+    def test_v41_cutoff(self, post):
+        content = json.dumps(dict(bias="DOWN", decision="SKIP", confidence=56, reason="冲突"))
+        post.return_value.json.return_value = {"choices":[{"message":{"content":content}}]}
+        for elapsed, expected in ((156.78, "ok"), (240, "ok"), (619.99, "ok"), (620, "late")):
+            with patch("nas.llm_worker.time.time", side_effect=[NOW+20, NOW+elapsed]):
+                result = predict("test", [], {"start":NOW, "end":NOW+3600})
+            self.assertEqual(result[0], expected)
+            self.assertEqual(post.call_args.kwargs["timeout"], (30, 600))
+
+    @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://example.invalid/v1",
+                LLM_API_KEY="fake", LLM_MODELS="test")
+    @patch("nas.llm_worker.MODEL_TIMEOUT_SECONDS", 7200)
+    @patch("nas.llm_worker.requests.post")
+    def test_cannot_cross_market_end(self, post):
+        raw = json.dumps(dict(bias="UP", decision="UP", reason="test"))
+        post.return_value.json.return_value = {"choices":[{"message":{"content":raw}}]}
+        with patch("nas.llm_worker.time.time", side_effect=[NOW+239, NOW+3600]):
+            result = predict("test", [], Fixture().current_market("BTC-1H", NOW))
+        self.assertEqual(result[0], "late")
+        self.assertEqual(post.call_args.kwargs["timeout"], (30, 3361))
+
+    def test_slow_model_does_not_block_others(self):
+        from concurrent.futures import Future
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            db = open_store(Path(tmp)/"async.db")
+            slow, fast = Future(), Future()
+            jobs = {slow: ("market", "slow"), fast: ("market", "fast")}
+            db.executemany("INSERT INTO predictions(slug,model,status) VALUES(?,?,'pending')",
+                           list(jobs.values()))
+            fast.set_result(("ok", "SKIP", 55, "冲突", NOW+2, 2, None, None, "UP"))
+            collect(db, jobs)
+            self.assertEqual(list(jobs), [slow])
+            self.assertEqual(dict(db.execute("SELECT model,status FROM predictions")),
+                             {"fast":"ok", "slow":"pending"})
+            import requests
+            slow.set_exception(requests.Timeout())
+            collect(db, jobs)
+            self.assertFalse(jobs)
+            self.assertEqual(dict(db.execute("SELECT model,status FROM predictions"))["slow"], "late")
+            db.close()
 
     def test_schema(self):
         for raw in ['{}', 'null', '[]', '{"decision":"UP","reason":"x","confidence":true}',
@@ -159,7 +281,8 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(raw)
 
-    @patch.dict("os.environ", LLM_BASE_URL="https://example.invalid/v1", LLM_API_KEY="fake")
+    @patch.dict("os.environ", LLM_BASE_URL="https://example.invalid/v1", LLM_API_KEY="fake",
+                LLM_MODELS="UP,DOWN,SKIP,bad,offline")
     @patch("nas.llm_worker.time.time", return_value=NOW+10)
     @patch.object(MarketFeeds, "book", return_value={"ask":0.51})
     @patch("nas.llm_worker.requests.post")
@@ -168,7 +291,7 @@ class ServiceTests(unittest.TestCase):
             model = kwargs["json"]["model"]
             if model == "offline":
                 raise ConnectionError()
-            raw = json.dumps(dict(decision=model, confidence=61, reason="<test>"))
+            raw = json.dumps(dict(bias="UP" if model=="SKIP" else model, decision=model, confidence=61, reason="<test>"))
             response = Mock(text=raw)
             response.json.return_value = {"choices":[{"message":{"content":raw}}]}
             return response
@@ -185,7 +308,7 @@ class ServiceTests(unittest.TestCase):
                 tick(db, feeds, ["UP", "DOWN", "SKIP", "bad", "offline"], NOW+1)
             self.assertEqual(post.call_count, 10)
             self.assertEqual(book.call_count, 4)
-            self.assertTrue(all(c.kwargs["timeout"] == (5, 110) for c in post.call_args_list))
+            self.assertTrue(all(c.kwargs["timeout"] == (30, 600) for c in post.call_args_list))
             self.assertEqual(len({c.kwargs["json"]["messages"][1]["content"] for c in post.call_args_list}), 2)
             settle(db, feeds, NOW+15000)
             result = dashboard(path)
@@ -197,9 +320,14 @@ class ServiceTests(unittest.TestCase):
             with patch("nas.llm_store.dashboard", return_value=result):
                 html = client.get("/llm").get_data(as_text=True)
                 self.assertIn("51.0¢", html)
+                self.assertIn("放弃时倾向命中率", html)
+                self.assertIn("不同波动率下的表现", html)
+                self.assertIn("btc-v4.1 · ", html)
+                self.assertEqual(len(result["regimes"]), 10)
+                self.assertEqual(sum(r["skip_hits"] for r in result["stats"]), 2)
                 self.assertIn("&lt;test&gt;", html)
                 self.assertNotIn("reports.js", html)
                 self.assertIn('href="/llm"', client.get("/status").get_data(as_text=True))
-            clock.return_value = NOW+140
-            self.assertEqual(predict("UP", [], {"start":NOW})[0], "late")
+            clock.return_value = NOW+240
+            self.assertEqual(predict("UP", [], {"start":NOW, "end":NOW+3600})[0], "late")
             self.assertEqual(post.call_count, 10)

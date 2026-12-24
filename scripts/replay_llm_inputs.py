@@ -14,7 +14,7 @@ import requests
 
 from nas.llm_context import MarketFeeds
 from nas.llm_input import VERSION
-from nas.llm_store import open_store
+from nas.llm_store import encode, open_store
 from nas.llm_worker import tick, settle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,12 +93,13 @@ def gateway(url, *, json, **kwargs):
         raise ValueError("unexpected gateway")
     response = requests.Response()
     response.status_code = 200
-    response._content = b'{"choices":[{"message":{"content":"{\\"decision\\":\\"SKIP\\",\\"confidence\\":null,\\"reason\\":\\"offline schema check\\"}"}}]}'
+    content = '{"bias":"DOWN","decision":"SKIP","confidence":null,"reason":"offline schema check"}'
+    response._content = encode({"choices": [{"message": {"content": content}}]}).encode()
     return response
 
 
 def replay(db, feeds):
-    with patch.dict("os.environ", LLM_BASE_URL="https://offline.invalid/v1", LLM_API_KEY="offline"), \
+    with patch.dict("os.environ", LLM_BASE_URL="https://offline.invalid/v1", LLM_API_KEY="offline", LLM_MODELS="offline"), \
             patch("nas.llm_worker.requests.post", side_effect=gateway) as post:
         for now in range(BEGIN, END, 3600):
             with patch("nas.llm_worker.time.time", return_value=now+5):
@@ -114,7 +115,7 @@ def replay(db, feeds):
         payload = json.loads(messages[1]["content"])
         context = payload["context"]
         start = row["start"]
-        if (row["status"] != "ok" or row["decision"] != "SKIP" or row["winner"] != feeds.labels[row["slug"]].upper()
+        if (row["status"] != "ok" or row["decision"] != "SKIP" or row["bias"] != "DOWN" or row["winner"] != feeds.labels[row["slug"]].upper()
                 or context != contexts.setdefault(start, context)
                 or set(payload["task"]) != {"start","end","slug","strategy","resolution_source","horizon_hours"}
                 or context["funding_asof_ms"] > start*1000 or context["oi_asof_ms"] > start*1000):
@@ -128,7 +129,7 @@ def replay(db, feeds):
         records.append(dict(slug=row["slug"], period=row["period"], start_utc=payload["task"]["start"],
                             bars=sum(map(len, bars.values())), bytes_utf8=len(row["prompt"].encode()),
                             oi_asof_ms=context["oi_asof_ms"], funding_asof_ms=context["funding_asof_ms"],
-                            mock_status=row["status"], official_winner=row["winner"]))
+                            mock_status=row["status"], mock_bias=row["bias"], mock_decision=row["decision"], official_winner=row["winner"]))
     counts = {k:sum(r["period"] == k for r in records) for k in ("BTC-1H","BTC-4H")}
     if counts != {"BTC-1H":168,"BTC-4H":42}:
         raise ValueError(counts)

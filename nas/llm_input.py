@@ -5,11 +5,20 @@ import math
 from nas.llm_context import COUNTS, FIELDS, OFFSETS, latest_cross, rising_lows
 from nas.llm_store import encode
 
-VERSION = "btc-v3"
-SYSTEM = """你只判断本场 BTC 合约结束时相对于本场开盘的方向。以 Polymarket 官方规则结算。
-UP 表示涨或持平，DOWN 表示跌。证据不足、方向冲突或缺少关键数据时可选 SKIP。
+VERSION = "btc-v4.1"
+MAX_REASON_CHARS = 300
+SYSTEM = f"""你只判断本场 BTC 合约结束时相对于本场开盘的方向。以 Polymarket 官方规则结算。
+UP 表示涨或持平，DOWN 表示跌。先判断方向倾向 bias，再独立判断是否值得给出方向信号 decision。
+bias 必须在 UP 与 DOWN 中二选一，放弃时也要记录方向倾向。
+若有行情数据支持、与目标周期相符的方向优势，decision 可选 bias。即使优势较小或有局部反向信号，只要依据可靠也可出手，无需所有指标一致。
+若缺乏可靠的方向依据、多空证据基本平衡，或判断主要依靠猜测，decision 选 SKIP。
+结合目标周期判断支持与反对证据的相对重要性，区分局部回调和足以改变方向判断的反证。
+由同一段价格变化派生的多个指标不能当作多份独立证据。说明短线信号为何与目标周期有关。
+判断方向而非涨跌幅。缺少大跌证据不能推出上涨，缺少大涨证据也不能推出下跌。
+低波动、低成交量或周期冲突不单独决定是否放弃。无持平概率依据时，不得给 UP 额外优势。
+每场独立判断，不刻意追求出手率或命中率，不用自报置信度作为出手门槛。
 Binance 永续只提供行情背景，不能当作官方开盘价。所有 K 线已收盘，按旧到新排列，
-4h K 线从本场开盘向前划分。各周期 T 是本场开盘前最后一根已收盘 K 线，其开盘价属于上一根，不能用作本场开盘价。
+4h K 线从本场开盘向前划分。各周期 T 是本场开盘前最后一根已收盘 K 线，本场官方开盘价未提供，不得用历史开盘价或收盘价代替。
 indicators 各数组按 indicator_offsets 顺序对齐各周期最后四根 K 线。histogram = MACD − signal。
 均线上下位置只说明当前状态。只有对应的 *_cross_*_at_T 字段为 up/down 才能说最新一根上穿/下穿，none 表示未发生。
 判断动量变化应对比相邻数值，区分 MACD 线方向和柱值变化。负柱向零收缩不等于动量继续走弱。
@@ -17,8 +26,9 @@ consecutive_higher_lows 为截至 T 连续低点抬高的次数，不能把总�
 根据目标周期权衡短期动量和较长趋势，避免重复计算相关信号。
 主动买入占比按成交量计算。OI 变化相对 oi_asof_ms 向前计算。资金费率为最近一次已结算值。
 pct 为百分数，分位数和区间位置范围为 0 到 100，ER12 为最近12根的趋势效率，范围为 0 到 1。
-只输出一个 JSON 对象，decision 为 UP、DOWN 或 SKIP，confidence 为 0 到 100 的整数或 null，
-reason 为不超过 160 字的简短中文依据。"""
+只输出一个 JSON 对象，包含以下四个字段：
+bias 为 UP 或 DOWN；decision 与 bias 相同或为 SKIP；confidence 为对 bias 的自报置信度（0 到 100 的整数或 null）；
+reason 为不超过{MAX_REASON_CHARS}字的中文依据，指出主要证据与反证，解释为何足以出手或为何放弃。"""
 
 
 def check_values(record, keys, lower=-math.inf, upper=math.inf):

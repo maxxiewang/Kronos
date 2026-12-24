@@ -10,27 +10,45 @@
     <button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button>
   </div>
 </header>
-<h2>模型表现</h2>
+{% macro rate(hits, n) -%}
+{% if n %}{{ '%.1f%%'|format(100*hits/n) }} <small>({{ hits }}/{{ n }})</small>{% else %}—{% endif %}
+{%- endmacro %}
+{% macro results(rows, by_band=false) %}
 <div class="panel table">
-<table><thead><tr><th>模型</th><th>周期</th><th>输入版本</th><th>场次</th><th>放弃</th><th>异常</th><th>命中 / 已结算出手</th><th>命中率</th></tr></thead>
-<tbody>{% for s in stats %}
-<tr><td>{{ s.model }}</td><td>{{ s.period }}</td><td>{{ s.version }}</td><td>{{ s.total }}</td><td>{{ s.skips }}</td><td>{{ s.errors }}</td>
-<td>{{ s.hits }} / {{ s.settled }}</td><td class="accent">{{ '%.1f%%'|format(100*s.hits/s.settled) if s.settled else '—' }}</td></tr>
-{% else %}<tr><td colspan="8" class="muted">暂无预测。首次开盘预测完成后，将按模型和周期分别统计。</td></tr>{% endfor %}</tbody></table>
+<table><thead><tr><th>模型</th><th>周期</th><th>{{ '版本 · 波动率' if by_band else '版本' }}</th>
+<th>出手率</th><th>出手命中率</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th>
+<th>涨 / 跌 / 放弃</th>{% if not by_band %}<th>最长连续放弃</th>{% endif %}<th>异常 / 总场次</th></tr></thead>
+<tbody>{% for s in rows %}
+<tr><td>{{ s.model }}</td><td>{{ s.period }}</td><td>{{ s.version }}{% if by_band %} · {{ ['低','中','高'][s.band] }}{% endif %}</td>
+<td>{{ rate(s.ups+s.downs,s.valid) }}</td><td class="accent">{{ rate(s.hits,s.settled) }}</td>
+<td>{{ rate(s.skip_hits,s.skip_n) }}</td><td>{{ rate(s.bias_hits,s.bias_n) }}</td>
+<td>{{ s.ups }} / {{ s.downs }} / {{ s.skips }}</td>
+{% if not by_band %}<td>{{ s.longest_skip }}</td>{% endif %}<td>{{ s.errors }} / {{ s.total }}</td></tr>
+{% else %}<tr><td colspan="10" class="muted">首次预测后，将按模型、周期和版本分别统计。</td></tr>{% endfor %}</tbody></table>
 </div>
+{% endmacro %}
+<h2>模型表现</h2>
+{{ results(stats) }}
+<p class="muted">出手率按有效回答计算。命中率只统计已结算场次，括号内为命中数 / 样本数。旧版未记录倾向，显示为 —。</p>
+{% if regimes %}
+<h2>不同波动率下的表现</h2>
+{{ results(regimes, true) }}
+<p class="muted">按目标周期 ATR / 收盘价的近 30 天分位分组。低于 25 为低，达到 75 为高，其余为中。分组不参与决策。</p>
+{% endif %}
 <header><h2>最近预测</h2><small>浏览器本地时间 · 每 30 秒更新</small></header>
 <div class="panel table">
-<table><thead><tr><th>开盘</th><th>周期</th><th>模型</th><th>决策</th><th>置信度</th><th>返回后卖一</th><th>耗时</th><th>结算</th><th>依据</th></tr></thead>
+<table><thead><tr><th>开盘</th><th>周期</th><th>模型</th><th>版本</th><th>方向倾向</th><th>决策</th><th>倾向置信度</th><th>返回后卖一</th><th>耗时</th><th>结算</th><th>依据</th></tr></thead>
 <tbody>{% for r in recent %}
 <tr><td data-time="{{ r.start }}"></td><td>{{ r.period }}</td><td>{{ r.model }}</td>
 {% set ok = r.status == 'ok' %}
+<td>{{ r.version }}</td><td>{{ {'UP':'涨','DOWN':'跌'}.get(r.bias,'—') if ok else '—' }}</td>
 <td class="{{ {'UP':'positive','DOWN':'negative'}.get(r.decision,'muted') if ok else 'muted' }}">{{ {'UP':'涨','DOWN':'跌','SKIP':'放弃'}[r.decision] if ok else {'late':'超时','invalid':'格式异常','pending':'请求中','error':'调用失败','interrupted':'已中断'}.get(r.status, r.status) }}</td>
 <td>{{ r.confidence|string ~ '%' if ok and r.confidence is not none else '—' }}</td>
 <td>{{ '%.1f¢'|format(100*r.ask) if r.ask else '—' }}</td><td>{{ r.latency|string ~ 's' if r.latency is not none else '—' }}</td>
 <td>{{ {'UP':'涨','DOWN':'跌'}.get(r.winner,'待结算') }}</td><td class="wrap">{{ r.reason or '—' }}</td></tr>
-{% else %}<tr><td colspan="9" class="muted">暂无场次记录</td></tr>{% endfor %}</tbody></table>
+{% else %}<tr><td colspan="11" class="muted">暂无场次记录</td></tr>{% endfor %}</tbody></table>
 </div>
-<p class="muted">卖一为模型返回后查询的参考价。未成交、未计费。主动放弃及异常均不计入命中率。</p>
+<p class="muted">卖一为模型返回后查询的参考价。未成交、未计费。放弃时只核对方向倾向，不计入出手命中率。</p>
 </main>
 <script>
 for (const cell of document.querySelectorAll('[data-time]')) cell.textContent = new Date(Number(cell.dataset.time)*1000).toLocaleString();
