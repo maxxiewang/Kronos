@@ -79,6 +79,22 @@ def health():
 def llm_page():
     from nas.llm_store import dashboard
     try:
-        return render_template("llm.html", **dashboard(filters=request.args))
+        return render_template("llm.html", **dashboard(filters=request.args, section="overview"))
     except sqlite3.Error:
         return render_template("llm.html", phase="预测数据库不可用", unavailable=True), 503
+
+
+@app.get("/llm/regimes")
+def llm_regimes():
+    from nas.llm_store import dashboard
+    report = dashboard(filters=request.args, section="regimes")
+    return render_template("llm_results.html", regimes=report["regimes"])
+
+
+@app.get("/llm/input")
+def llm_input():
+    from nas.llm_store import market_input
+    content = market_input(request.args.get("slug", ""))
+    if not content:
+        return "", 404
+    return app.response_class(content, mimetype="text/plain")

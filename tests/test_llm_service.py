@@ -8,7 +8,7 @@ from unittest.mock import patch, Mock
 from nas.dashboard import app
 from nas.llm_context import MarketFeeds, FIELDS, indicators, latest_cross, rising_lows
 from nas.llm_input import messages_for
-from nas.llm_store import dashboard, open_store
+from nas.llm_store import dashboard, market_input, open_store
 from nas.llm_worker import collect, configured_models, tick, settle, validate, predict
 
 NOW = int(time.time()) // 3600 * 3600
@@ -219,6 +219,19 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual((new["settled"],new["hits"],new["skip_n"],new["skip_hits"]), (2,1,2,1))
             self.assertEqual((new["bias_n"],new["bias_hits"]), (4,2))
             self.assertEqual([(r["band"],r["total"]) for r in report["regimes"]], [(0,2),(1,2),(2,2)])
+
+            overview = dashboard(path, section="overview")
+            self.assertEqual(overview["regimes"], [])
+            self.assertTrue(overview["games"][0]["has_input"])
+            self.assertNotIn("input", overview["games"][0])
+            filtered = dashboard(path, dict(period="BTC-1H", model="m"), section="regimes")
+            self.assertEqual(filtered["regimes"], report["regimes"])
+            self.assertEqual(filtered["games"], [])
+            with patch("nas.llm_store.market_input", side_effect=lambda slug: market_input(slug, path)):
+                client = app.test_client()
+                self.assertEqual(client.get("/llm/input?slug=5").get_data(as_text=True),
+                                 report["games"][0]["input"])
+                self.assertEqual(client.get("/llm/input?slug=missing").status_code, 404)
 
     def test_market_metadata_is_optional_and_never_decides_the_winner(self):
         feeds = MarketFeeds()
@@ -483,7 +496,8 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn("51.0¢", html)
                 self.assertIn("放弃时倾向命中率", html)
                 self.assertIn("不同波动率下的表现", html)
-                self.assertIn("btc-v4.1 · ", html)
+                self.assertNotIn("btc-v4.1 · ", html)
+                self.assertIn("btc-v4.1 · ", client.get("/llm/regimes").get_data(as_text=True))
                 self.assertEqual(len(result["regimes"]), 10)
                 self.assertEqual(sum(r["skip_hits"] for r in result["stats"]), 2)
                 self.assertIn("&lt;test&gt;", html)

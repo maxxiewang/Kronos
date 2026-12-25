@@ -73,12 +73,9 @@ tbody tr:hover{background:var(--control-hover)}
 <div id="llm-content">
 {% if unavailable %}<p class="bad">无法读取预测记录，请检查数据库挂载和权限。</p>
 {% else %}
-{% macro rate(hits, n) -%}
-{% if n %}{{ '%.1f%%'|format(100*hits/n) }} <small>({{ hits }}/{{ n }})</small>{% else %}—{% endif %}
-{%- endmacro %}
+{% from "llm_results.html" import rate, money, label, results %}
 {% macro moment(t) %}{% if t %}<time data-time="{{ t }}"></time>{% else %}—{% endif %}{% endmacro %}
 {% macro price(p) %}{{ ('%.1f¢'|format(100*p)) if p else '—' }}{% endmacro %}
-{% macro money(x) %}<b class="{{ 'positive' if x>0 else 'negative' if x<0 }}">{{ '%+.2f'|format(x) }}</b>{% endmacro %}
 {% macro selector(name, label, value, options) %}
 <select name="{{ name }}" aria-label="{{ label }}" form="filters" onchange="this.form.submit()">
 {% for key,title in options %}<option value="{{ key }}" {{ 'selected' if key==value }}>{{ title }}</option>{% endfor %}
@@ -96,7 +93,6 @@ tbody tr:hover{background:var(--control-hover)}
 </select>
 <a href="{{ url_for('llm_page') }}">重置</a>
 </form>
-{% macro label(period) %}{{ 'Predict.fun · BTC 4H' if period=='PREDICT-BTC-4H' else 'Polymarket · ' ~ period }}{% endmacro %}
 {% macro link(n) %}{{ url_for('llm_page',model=model,period=period,version=version,days=days,view=view,page=n,_anchor='history') }}{% endmacro %}
 {% macro pagination() %}
 <nav class="pager" aria-label="同场对比分页">
@@ -197,7 +193,7 @@ tbody tr:hover{background:var(--control-hover)}
 <details><summary>市场规则与结算来源</summary>
 <p>{{ info.rules or '未保存该场规则，请查看平台原场次。' }}</p>
 <p class="notes">来源　{{ info.resolution_source or '—' }}<br>{% if pf %}Market ID　{{ info.market_id }}{% else %}Condition ID　{{ info.condition or '—' }}{% endif %}<br>{{ g.slug }}</p></details>
-{% if g.input %}<details><summary>同场共享输入 · 行情与指标</summary>{% if g.period!='BTC-1H' %}<p class="notes">最后一根 4H K 线　{{ moment(g.start-14400) }} 至 {{ moment(g.start) }}（不含本场）</p>{% endif %}<pre>{{ g.input }}</pre></details>{% endif %}
+{% if g.has_input or g.input %}<details data-source="{{ url_for('llm_input',slug=g.slug) }}"><summary>同场共享输入 · 行情与指标</summary>{% if g.period!='BTC-1H' %}<p class="notes">最后一根 4H K 线　{{ moment(g.start-14400) }} 至 {{ moment(g.start) }}（不含本场）</p>{% endif %}<pre data-output></pre></details>{% endif %}
 </details>
 </div>
 {% else %}<div class="panel muted">当前筛选范围内暂无预测场次。</div>{% endfor %}
@@ -215,24 +211,6 @@ tbody tr:hover{background:var(--control-hover)}
 <p>各模型独立出手，不使用 Kronos 投票或 Q20 门槛。Polymarket 在模型出手后抓取对应方向的 CLOB 卖盘，由低到高模拟买入。数量向下取整至 0.01 份，余款取消，低于最小单量不建仓。每个模型独立模拟，持有到官方结算。模型表现表沿用全部场次每次出手按 50¢ 买 1 份的基准，独立于盘口模拟。</p>
 <p>模型返回时间不同，卖盘快照也不同。上方 FAK 试算按各自快照逐档买入，余款取消，仅用于查看价格和深度影响。Polymarket 持仓按场次费率逐档估算手续费，另计于买入金额之外。上方手动试算不含费用，不改变持仓。均未模拟真实撮合延迟，不实际下单。</p>
 </details>
-{% macro results(rows, band=false) %}
-<div class="panel table"><table>
-<thead><tr><th>模型</th><th>周期 / 版本</th><th>出手命中率</th>
-{% if not band %}<th>共同出手命中率</th>{% endif %}
-<th>出手率</th><th>涨 / 跌 / 放弃</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th><th>50¢ 盈亏 ($)</th>
-{% if not band %}<th>最长连弃</th><th>平均耗时</th>{% endif %}<th>异常 / 总数</th></tr></thead>
-<tbody>{% for s in rows %}
-<tr><td><b>{{ s.model }}</b></td><td>{{ label(s.period) }}<br><small>{{ s.version }}{% if band %} · {{ ['低','中','高'][s.band] }}波动{% endif %}</small></td>
-<td><b>{{ rate(s.hits,s.settled) }}</b>{% if s.settled %}<div class="hitbar"><div style="width:{{ 100*s.hits/s.settled }}%"></div></div>{% endif %}</td>
-{% if not band %}<td>{{ rate(s.common_hits,s.common_n) }}</td>{% endif %}
-<td>{{ rate(s.ups+s.downs,s.valid) }}</td><td>{{ s.ups }} / {{ s.downs }} / {{ s.skips }}</td>
-<td>{{ rate(s.skip_hits,s.skip_n) }}</td><td>{{ rate(s.bias_hits,s.bias_n) }}</td>
-<td>{{ money(s.hits-s.settled/2) if s.settled else '—' }}</td>
-{% if not band %}<td>{{ s.longest_skip }}</td><td>{{ '%.1fs'|format(s.latency) if s.latency is not none else '—' }}</td>{% endif %}
-<td>{{ s.errors }} / {{ s.total }}</td></tr>
-{% else %}<tr><td colspan="12" class="muted">暂无记录。收到预测后按模型、周期和输入版本分别统计。</td></tr>{% endfor %}
-</tbody></table></div>
-{% endmacro %}
 <h2>模型表现</h2>
 {{ results(stats) }}
 <p class="notes">括号为命中数 / 已结算样本数。共同出手只比较筛选范围内同周期、同版本的全部模型均出手的场次。出手率和平均耗时按有效回答计算。放弃只核对方向倾向，异常单列。</p>
@@ -253,15 +231,36 @@ tbody tr:hover{background:var(--control-hover)}
 </tbody></table></div>
 <p class="notes">加权买价含全部成交。结算成本包含手续费，净收益率按已实现净盈亏除以结算成本计算。费率未知的场次仅展示毛盈亏。未成交只统计方向表现。</p>
 {% endif %}
-{% if regimes %}
-<details class="guide panel"><summary>不同波动率下的表现</summary>
-{{ results(regimes,true) }}
+{% if stats %}
+<details class="guide panel" data-source="{{ url_for('llm_regimes',model=model,period=period,version=version,days=days) }}">
+<summary>不同波动率下的表现</summary>
+<div data-output></div>
 <p class="notes">按目标周期 ATR / 收盘价的近 30 天分位分组。低于 25 为低，达到 75 为高，其余为中。仅用于复盘。</p></details>
 {% endif %}
 {% endif %}
 </div>
 </main>
 <script>
+document.addEventListener('toggle', async event => {
+  const panel = event.target;
+  if(!panel.open || !panel.dataset.source || panel.dataset.loading) return;
+  const output = panel.querySelector('[data-output]');
+  panel.dataset.loading = '1';
+  output.textContent = '加载中…';
+  try {
+    const response = await fetch(panel.dataset.source);
+    if(!response.ok) throw new Error(response.status);
+    const content = await response.text();
+    if(output.tagName === 'PRE') output.textContent = content;
+    else output.innerHTML = content;
+    delete panel.dataset.source;
+  } catch {
+    output.textContent = '加载失败，请收起后重新展开。';
+  } finally {
+    delete panel.dataset.loading;
+  }
+}, true);
+
 function initializePredictions(){
   for (const cell of document.querySelectorAll('[data-time]')) cell.textContent = new Date(Number(cell.dataset.time)*1000).toLocaleString();
   const budget = document.getElementById('budget'), cap = document.getElementById('cap');

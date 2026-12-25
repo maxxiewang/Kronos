@@ -1,0 +1,26 @@
+{% macro rate(hits, n) -%}
+{% if n %}{{ '%.1f%%'|format(100*hits/n) }} <small>({{ hits }}/{{ n }})</small>{% else %}—{% endif %}
+{%- endmacro %}
+{% macro money(x) %}<b class="{{ 'positive' if x>0 else 'negative' if x<0 }}">{{ '%+.2f'|format(x) }}</b>{% endmacro %}
+{% macro label(period) %}{{ 'Predict.fun · BTC 4H' if period=='PREDICT-BTC-4H' else 'Polymarket · ' ~ period }}{% endmacro %}
+{% macro results(rows, band=false) %}
+<div class="panel table"><table>
+<thead><tr><th>模型</th><th>周期 / 版本</th><th>出手命中率</th>
+{% if not band %}<th>共同出手命中率</th>{% endif %}
+<th>出手率</th><th>涨 / 跌 / 放弃</th><th>放弃时倾向命中率</th><th>全部倾向命中率</th><th>50¢ 盈亏 ($)</th>
+{% if not band %}<th>最长连弃</th><th>平均耗时</th>{% endif %}<th>异常 / 总数</th></tr></thead>
+<tbody>{% for s in rows %}
+<tr><td><b>{{ s.model }}</b></td><td>{{ label(s.period) }}<br><small>{{ s.version }}{% if band %} · {{ ['低','中','高'][s.band] }}波动{% endif %}</small></td>
+<td><b>{{ rate(s.hits,s.settled) }}</b>{% if s.settled %}<div class="hitbar"><div style="width:{{ 100*s.hits/s.settled }}%"></div></div>{% endif %}</td>
+{% if not band %}<td>{{ rate(s.common_hits,s.common_n) }}</td>{% endif %}
+<td>{{ rate(s.ups+s.downs,s.valid) }}</td><td>{{ s.ups }} / {{ s.downs }} / {{ s.skips }}</td>
+<td>{{ rate(s.skip_hits,s.skip_n) }}</td><td>{{ rate(s.bias_hits,s.bias_n) }}</td>
+<td>{{ money(s.hits-s.settled/2) if s.settled else '—' }}</td>
+{% if not band %}<td>{{ s.longest_skip }}</td><td>{{ '%.1fs'|format(s.latency) if s.latency is not none else '—' }}</td>{% endif %}
+<td>{{ s.errors }} / {{ s.total }}</td></tr>
+{% else %}<tr><td colspan="12" class="muted">暂无记录。收到预测后按模型、周期和输入版本分别统计。</td></tr>{% endfor %}
+</tbody></table></div>
+{% endmacro %}
+{% if regimes is defined %}
+{% if regimes %}{{ results(regimes,true) }}{% else %}<p class="muted">当前筛选范围内暂无波动率记录。</p>{% endif %}
+{% endif %}

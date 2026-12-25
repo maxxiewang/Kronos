@@ -65,19 +65,36 @@ GROUPS = """SELECT slug, period, version, start, end, winner,
     FROM records GROUP BY slug"""
 
 
-def history(db, slugs, bias):
+def shared_input(prompt):
+    messages = json.loads(prompt or "[]")
+    if len(messages) > 1:
+        return json.dumps(json.loads(messages[1]["content"]), ensure_ascii=False, indent=2)
+
+
+def market_input(slug, path=DB):
+    if not path.exists():
+        return None
+    db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)
+    try:
+        row = db.execute("SELECT prompt FROM markets WHERE slug=?", (slug,)).fetchone()
+        return shared_input(row[0]) if row else None
+    finally:
+        db.close()
+
+
+def history(db, slugs, bias, include_input=True):
     if not slugs:
         return []
     games = {}
     marks = ",".join("?" for _ in slugs)
+    prompt = "prompt" if include_input else "prompt IS NOT NULL AS has_input"
     for row in db.execute(f"""
-        SELECT slug,start,end,period,version,winner,market,prompt FROM markets
+        SELECT slug,start,end,period,version,winner,market,{prompt} FROM markets
         WHERE slug IN ({marks}) ORDER BY start DESC, period, slug""", slugs):
         game = dict(row)
         game["info"] = json.loads(game.pop("market") or "{}")
-        messages = json.loads(game.pop("prompt") or "[]")
-        game["input"] = json.dumps(json.loads(messages[1]["content"]), ensure_ascii=False,
-                                   indent=2) if len(messages) > 1 else None
+        if include_input:
+            game["input"] = shared_input(game.pop("prompt"))
         game["models"] = []
         games[row["slug"]] = game
     for row in db.execute(f"""
@@ -133,7 +150,7 @@ def paper_summary(db, conditions, args):
     return list(groups.values())
 
 
-def dashboard(path=DB, filters=None):
+def dashboard(path=DB, filters=None, *, section="full"):
     filters = filters or {}
     model = filters.get("model", "")
     period = filters.get("period", "")
@@ -185,6 +202,20 @@ def dashboard(path=DB, filters=None):
             selected = "model=?"
             conditions.append(selected)
             args.append(model)
+        if section in ("full", "regimes"):
+            result["regimes"] = db.execute(f"""
+                WITH records AS ({source} AND {selected}), ranked AS MATERIALIZED (
+                    SELECT slug, json_extract(json_extract(prompt,'$[1].content'),
+                        CASE period WHEN 'BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
+                                    ELSE '$.context.environment.4h.atr_ratio_percentile_30d' END) AS pct
+                    FROM markets WHERE version IN ('btc-v4','btc-v4.1') AND slug IN (SELECT slug FROM records)
+                )
+                SELECT model,period,version,CASE WHEN pct<25 THEN 0 WHEN pct<75 THEN 1 ELSE 2 END band,
+                       {METRICS}
+                FROM records JOIN ranked USING(slug) WHERE pct IS NOT NULL
+                GROUP BY model,period,version,band ORDER BY period,version,model,band""", args).fetchall()
+            if section == "regimes":
+                return result
         result["paper"] = paper_summary(db, conditions, args)
         result["stats"] = db.execute(f"""
             WITH records AS ({source}), games AS ({GROUPS}), roster AS (
@@ -209,17 +240,6 @@ def dashboard(path=DB, filters=None):
         if result["model"]:
             result["performance"] = {key: sum(row[key] for row in result["stats"])
                                      for key in ("hits", "settled", "skips", "total")}
-        result["regimes"] = db.execute(f"""
-            WITH records AS ({source} AND {selected}), ranked AS (
-                SELECT slug, json_extract(json_extract(prompt,'$[1].content'),
-                    CASE period WHEN 'BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
-                                ELSE '$.context.environment.4h.atr_ratio_percentile_30d' END) AS pct
-                FROM markets WHERE version IN ('btc-v4','btc-v4.1') AND slug IN (SELECT slug FROM records)
-            )
-            SELECT model,period,version,CASE WHEN pct<25 THEN 0 WHEN pct<75 THEN 1 ELSE 2 END band,
-                   {METRICS}
-            FROM records JOIN ranked USING(slug) WHERE pct IS NOT NULL
-            GROUP BY model,period,version,band ORDER BY period,version,model,band""", args).fetchall()
         grouped = f"WITH records AS ({source}), games AS ({GROUPS})"
         if result["model"]:
             grouped = f"""WITH records AS ({source}), all_games AS ({GROUPS}), games AS (
@@ -242,7 +262,7 @@ def dashboard(path=DB, filters=None):
         slugs = db.execute(grouped+f""" SELECT slug FROM games WHERE {where}
             ORDER BY start DESC,period,slug LIMIT ? OFFSET ?""",
             [*args, PAGE_SIZE, PAGE_SIZE*(result["page"]-1)])
-        result["games"] = history(db, [r[0] for r in slugs], bias)
+        result["games"] = history(db, [r[0] for r in slugs], bias, include_input=section=="full")
         return result
     finally:
         db.close()
