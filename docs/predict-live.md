@@ -32,3 +32,17 @@ docker compose -f predict-live.compose.yaml stop predict-executor
 ```
 
 实盘在 outputs/predict-live/attempts.sqlite3 先登记再提交。ACCEPTED 表示接口接受，成交以订单查询的 filled_wei 与平台记录为准。SUBMISSION_UNKNOWN 表示结果未确认，按 hash 查单，不重发。每 30 秒查一次过去 24 小时内未确认订单，持续失败时在平台人工核对。任何情况下都不要删除账本重试。原 Web 只显示模型与模拟结果，不显示实际交易。
+
+## 订单故障排查
+
+日志中的 SUBMISSION_UNKNOWN 是提交前持久化的防重复记录。提交失败时查看 POST /orders 的 HTTP 状态与 error 字段。查单的 GET /orders/{hash} 是另一次请求，404 不能说明原始 POST 失败的原因。明确拒绝显示 REJECTED 加平台错误码。提交不确定时继续按哈希查询，不重发。不要删除账本。
+
+仅在含有 --check-order 的新版镜像中，使用以下命令单次认证并查询后退出。旧镜像会忽略参数并启动交易循环，务必保留前置检查。将 ORDER_HASH 设置为完整 0x 开头的订单哈希。
+
+```sh
+docker compose exec -T predict-executor sh -c 'grep -q -- "--check-order" /app/nas/predict_live.py && python -m nas.predict_live --check-order "$1"' sh "$ORDER_HASH"
+```
+
+合并部署在现有 compose.yaml 时直接运行。独立部署时在 docker compose 后加 -f predict-live.compose.yaml。
+
+未确认提交且连续三次查单返回 HTTP 404 和 not_found 时，标为 CHECK_MANUALLY 并暂停自动查询。这表示需要人工核对，不等于已拒单或零成交。已受理的订单、网络或服务异常按 30 秒至 15 分钟退避，保留原 24 小时查询窗口。重启保留查单进度。任何状态都不会释放该场的防重复记录。

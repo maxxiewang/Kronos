@@ -2,9 +2,11 @@
 from contextlib import closing
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING
+import argparse
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import time
 from zoneinfo import ZoneInfo
@@ -95,23 +97,44 @@ def buy_terms(book, market_id, side, start, now):
     return min(int(worst*UNIT), int(spent*UNIT/shares)), take
 
 
-def sign_order(builder, market, token, terms):
+def sign_order(builder, market, token, terms, account=None):
     from predict_sdk import BuildOrderInput, Side
     average, take = terms
     if not 0 < average <= int(CAP*UNIT) or take <= UNIT or UNIT*UNIT > take*int(CAP*UNIT):
         raise ValueError("price or quantity")
     order = builder.build_order("MARKET", BuildOrderInput(
         side=Side.BUY, token_id=token, maker_amount=UNIT, taker_amount=take,
-        fee_rate_bps=market["feeRateBps"]))
+        fee_rate_bps=market["feeRateBps"], maker=account, signer=account))
     typed = builder.build_typed_data(order, is_neg_risk=market["isNegRisk"],
                                      is_yield_bearing=market["isYieldBearing"])
     signed = builder.sign_typed_data_order(typed)
     if (int(signed.maker_amount) != UNIT or int(signed.taker_amount) != take
             or signed.token_id != token or signed.side != Side.BUY):
         raise ValueError("signed terms")
-    fields = dict(typed.message, hash=builder.build_typed_data_hash(typed), signature=signed.signature)
+    if account and (signed.maker != account or signed.signer != account):
+        raise ValueError("unexpected account")
+    # The SDK represents uint256 values as strings. Legacy REST declares
+    # expiration as int64; normalize the wire type without changing its value.
+    fields = dict(typed.message, expiration=int(signed.expiration),
+                  hash=builder.build_typed_data_hash(typed), signature=signed.signature)
     return dict(order=fields, strategy="MARKET", isFillOrKill=False, pricePerShare=str(average),
                 isMinAmountOut=True, slippageBps="0")
+
+
+class ApiError(Exception):
+    """Only include method, endpoint and machine-readable code in logs."""
+    def __init__(self, method, path, status, data):
+        code = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code):
+            code = "no_error_code"
+        self.code = code
+        self.status = status
+        super().__init__(f"{method} {path} HTTP={status} error={code}")
+
+
+def diagnostic(exc):
+    # SDK exceptions, response messages and request headers can contain secrets.
+    return str(exc) if isinstance(exc, ApiError) else type(exc).__name__
 
 
 class Client:
@@ -125,6 +148,7 @@ class Client:
             from predict_sdk import ChainId, OrderBuilder, OrderBuilderOptions
             from web3 import Web3
             account = Web3.to_checksum_address(os.environ["PREDICT_ACCOUNT"])
+            self.account = account
             key = Path("/run/secrets/privy_key").read_text().strip()
             self.builder = OrderBuilder.make(ChainId.BNB_MAINNET,key,OrderBuilderOptions(
                 predict_account=account,rpc_url=os.getenv("PREDICT_RPC_URL") or None))
@@ -134,12 +158,15 @@ class Client:
             self.session.headers["Authorization"] = "Bearer "+token
 
     def call(self, path, body=None):
-        response = self.session.request("GET" if body is None else "POST", API+path,
-                                        json=body, timeout=(4,8), allow_redirects=False)
-        response.raise_for_status()
-        data = response.json()
-        if data.get("success") is not True:
-            raise ValueError("API rejection")
+        method = "GET" if body is None else "POST"
+        response = self.session.request(method, API+path, json=body, timeout=(4,8), allow_redirects=False)
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if (not 200 <= response.status_code < 300 or not isinstance(data, dict)
+                or data.get("success") is not True or "data" not in data):
+            raise ApiError(method, path, response.status_code, data)
         return data["data"]
 
 
@@ -148,6 +175,8 @@ def ledger(path):
     db.execute("""CREATE TABLE IF NOT EXISTS attempts(
         opening INTEGER PRIMARY KEY, side TEXT, market_id INTEGER, price_wei TEXT,
         hash TEXT, status TEXT, filled_wei TEXT, updated REAL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS lookup_retries(
+        opening INTEGER PRIMARY KEY, failures INTEGER, missing INTEGER, next_check REAL)""")
     return db
 
 
@@ -159,7 +188,7 @@ def execute(db, client, start, side):
     order = None
     status = "NO_ASK_AT_OR_BELOW_80" if not terms else "DRY_RUN"
     if terms and client.builder is not None:
-        order = sign_order(client.builder,market,token,terms)
+        order = sign_order(client.builder,market,token,terms,client.account)
         status = "SUBMISSION_UNKNOWN"
     now = time.time()
     if not start <= now < start+3600 or now-book["updateTimestampMs"]/1000 > 10:
@@ -174,8 +203,20 @@ def execute(db, client, start, side):
     logging.info("BTC 1H %s %s %s %s",start,side,status,digest or "")
     if order:
         if time.time() >= start+3600 or time.time()-book["updateTimestampMs"]/1000 > 10:
+            with db:
+                db.execute("UPDATE attempts SET status='EXPIRED_BEFORE_SEND' WHERE opening=?", (start,))
             return
-        data = client.call("/orders", {"data":order})
+        try:
+            data = client.call("/orders", {"data":order})
+        except ApiError as exc:
+            # Never resubmit. Only terminal validation errors can rule out acceptance.
+            if exc.status in (400, 422) and exc.code.startswith("create_order_") and exc.code not in (
+                    "create_order_contract_order_filled_or_cancelled", "create_order_duplicate_order"):
+                with db:
+                    db.execute("UPDATE attempts SET status=?,updated=? WHERE opening=?",
+                               ("REJECTED:"+exc.code,time.time(),start))
+            logging.error("BTC 1H %s hash=%s %s",start,digest,exc)
+            return
         if data["orderHash"].lower() != digest.lower():
             raise ValueError("order hash mismatch")
         with db:
@@ -183,26 +224,69 @@ def execute(db, client, start, side):
         logging.info("Order accepted, awaiting fill %s",digest)
 
 
+def lookup(client, digest):
+    data = client.call("/orders/"+digest)
+    if (data["order"].get("hash") or digest).lower() != digest.lower():
+        raise ValueError("order identity")
+    return data["marketId"], data["status"], str(int(data["amountFilled"]))
+
+
 def reconcile(db, client):
-    rows = db.execute("""SELECT opening,market_id,hash FROM attempts
-        WHERE status IN ('SUBMISSION_UNKNOWN','ACCEPTED','OPEN') AND opening>?""",
-        (time.time()-86400,)).fetchall()
-    for start,mid,digest in rows:
+    now = time.time()
+    rows = db.execute("""SELECT opening,market_id,hash,status,
+        coalesce(failures,0),coalesce(missing,0) FROM attempts
+        LEFT JOIN lookup_retries USING(opening)
+        WHERE status IN ('SUBMISSION_UNKNOWN','ACCEPTED','OPEN') AND opening>?
+        AND coalesce(next_check,0)<=?""", (now-86400,now)).fetchall()
+    for start,mid,digest,previous,failures,missing in rows:
         try:
-            data = client.call("/orders/"+digest)
-            if data["marketId"] != mid or (data["order"].get("hash") or digest).lower() != digest.lower():
+            market_id, state, filled = lookup(client,digest)
+            if market_id != mid:
                 raise ValueError("order identity")
-            state, filled = data["status"], str(int(data["amountFilled"]))
-            with db:
-                db.execute("UPDATE attempts SET status=?,filled_wei=?,updated=? WHERE opening=?",
-                           (state,filled,time.time(),start))
-            logging.info("Order %s %s filled_wei=%s",digest,state,filled)
         except Exception as exc:
-            logging.warning("Check hash %s manually if unresolved: %s",digest,type(exc).__name__)
+            absent = isinstance(exc, ApiError) and exc.status == 404 and exc.code == "not_found"
+            missing = missing+1 if absent else 0
+            failures += 1
+            # An unconfirmed POST followed by 404 is not proof of rejection.
+            # Never retire orders the exchange already acknowledged on a 404.
+            if previous == "SUBMISSION_UNKNOWN" and missing >= 3:
+                with db:
+                    db.execute("""UPDATE attempts SET status='CHECK_MANUALLY',updated=?
+                        WHERE opening=? AND status='SUBMISSION_UNKNOWN' AND hash=?""",
+                        (now,start,digest))
+                    db.execute("DELETE FROM lookup_retries WHERE opening=?", (start,))
+                logging.warning("Automatic lookup paused; check hash %s manually: %s",digest,diagnostic(exc))
+                continue
+            delay = min(900,30 * 2**min(failures-1,5))
+            with db:
+                db.execute("INSERT OR REPLACE INTO lookup_retries VALUES(?,?,?,?)",
+                           (start,failures,missing,now+delay))
+            if failures == 1 or missing == 1:
+                logging.warning("Lookup %s failed; retry in %ss: %s",digest,delay,diagnostic(exc))
+            continue
+        with db:
+            db.execute("""UPDATE attempts SET status=?,filled_wei=?,updated=?
+                       WHERE opening=? AND hash=? AND status=?""",
+                       (state,filled,now,start,digest,previous))
+            db.execute("DELETE FROM lookup_retries WHERE opening=?", (start,))
+        logging.info("Order %s %s filled_wei=%s",digest,state,filled)
 
 
 def main():
     logging.basicConfig(level=logging.INFO)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check-order", help="Authenticate and look up one order hash, then exit")
+    args = parser.parse_args()
+    if args.check_order:
+        if not re.fullmatch(r"0x[0-9a-fA-F]{64}", args.check_order):
+            parser.error("invalid order hash")
+        try:
+            mid,status,filled = lookup(Client(True),args.check_order)
+            logging.info("market=%s status=%s filled_wei=%s",mid,status,filled)
+        except Exception as exc:
+            logging.error("Order lookup: %s",diagnostic(exc))
+            raise SystemExit(1) from None
+        return
     live = os.getenv("PREDICT_LIVE") == "1"
     activated = time.time()
     client = None
@@ -226,7 +310,7 @@ def main():
                 reconcile(db,client)
             time.sleep(2)
         except Exception as exc:
-            logging.error("Predict executor: %s",type(exc).__name__)
+            logging.error("Predict executor: %s",diagnostic(exc))
             time.sleep(10)
 
 
