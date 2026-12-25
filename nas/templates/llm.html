@@ -59,12 +59,14 @@ tbody tr:hover{background:var(--control-hover)}
 .consensus.up{--direction:var(--positive)}
 .consensus.down{--direction:var(--negative)}
 .consensus-badge{color:var(--direction);font-size:12px;margin-left:6px}
-.game>.market-link{position:absolute;right:12px;top:0;min-height:0;height:56px;font-size:12px;text-decoration:none}
-.game>details>summary{display:flex;align-items:center;gap:10px;height:56px;padding:0 96px 0 2px;list-style:none;line-height:19px}
+.game>.market-link{position:absolute;left:3px;top:0;width:38px;min-height:0;height:56px}
+.game>.market-link img{border-radius:5px}
+.game>.market-link:hover img,.game>.market-link:focus-visible img{outline:2px solid var(--accent);outline-offset:2px}
+.game>details>summary{display:flex;align-items:center;gap:10px;height:56px;padding:0 0 0 32px;list-style:none;line-height:19px}
 .game>details>summary::-webkit-details-marker{display:none}
 .game>details>summary::before{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);flex:none}
 .game>details[open]>summary::before{transform:rotate(45deg)}
-.turn-grid{width:100%;min-width:0;align-items:center;grid-template-columns:254px repeat(var(--n),minmax(0,1fr)) 74px}
+.turn-grid{width:100%;min-width:0;align-items:center;grid-template-columns:222px repeat(var(--n),minmax(0,1fr)) 74px}
 .turn-grid>span,.turn-grid small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .turn-grid small{font-size:12px}
 #history{margin:10px 0 8px;gap:8px}
@@ -82,22 +84,19 @@ tbody tr:hover{background:var(--control-hover)}
 main{padding:8px 10px 20px}
 .filters select{padding-inline:4px}
 .filters select[name=model]{max-width:170px}
-.turn-grid{grid-template-columns:238px repeat(var(--n),minmax(0,1fr)) 60px;gap:6px}
-.game>details>summary{padding-right:90px}
+.turn-grid{grid-template-columns:212px repeat(var(--n),minmax(0,1fr)) 60px;gap:6px}
 .consensus-badge{font-size:11px;margin-left:2px}
 .table td:first-child,.table th:first-child{position:sticky;left:0;background:var(--surface);min-width:115px;max-width:130px;white-space:normal;overflow-wrap:anywhere}
 }
 @media(max-width:800px){
 .game{padding:0 9px}
-.game>details>summary{height:94px;padding:0;gap:6px;align-items:flex-start}
+.game>details>summary{height:94px;padding:0 0 0 30px;gap:6px;align-items:flex-start}
 .game>details>summary::before{margin-top:14px}
 .turn-grid{grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:5px 8px;margin-top:7px}
-.turn-grid>span:first-child{grid-column:1/-1;padding-right:112px}
-.turn-grid>span:last-child{position:absolute;right:84px;top:7px;text-align:right}
-.game>.market-link{right:8px;height:44px;font-size:11px}
+.turn-grid>span:first-child{grid-column:1/-1;padding-right:54px}
+.turn-grid>span:last-child{position:absolute;right:10px;top:7px;text-align:right}
+.game>.market-link{height:48px;width:34px}
 .turn-grid small{font-size:11px}
-.consensus-badge{font-size:0}
-.consensus-badge::after{content:attr(data-short);font-size:11px}
 .filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto auto}
 .filters select{max-width:100%;width:100%;padding-inline:4px}
 .filters select[name=model]{grid-column:span 2;max-width:none}
@@ -116,8 +115,6 @@ main{padding:8px 10px 20px}
 .pager{gap:5px;font-size:12px}
 .pager a,.pager [aria-disabled]{padding:3px 6px;font-size:12px}
 .turn-grid{font-size:12px}
-.turn-grid>span:first-child{padding-right:116px}
-.turn-grid>span:last-child{right:90px}
 }
 @media(max-width:370px){
 .filters{gap:3px}
@@ -127,8 +124,6 @@ main{padding:8px 10px 20px}
 #history h1 small span{font-size:11px}
 .turn-grid .market-name{display:none}
 .turn-grid .compact-period{display:inline}
-.turn-grid>span:first-child{padding-right:110px}
-.turn-grid>span:last-child{right:84px}
 .turn-grid small{font-size:10px}
 .turn-grid{gap:5px 4px}
 }
@@ -205,12 +200,14 @@ main{padding:8px 10px 20px}
 {% set votes=g.models|selectattr('status','equalto','ok')|map(attribute='decision')|list %}
 {% set unanimous=g.models|length==3 and votes in (['UP']*3, ['DOWN']*3) %}
 <div class="game{% if unanimous %} consensus {{ votes[0]|lower }}{% endif %}">
-{% if pf %}<a class="market-link" target="_blank" rel="noopener noreferrer" href="https://predict.fun/market/{{ info.event_slug }}">Predict.fun ↗</a>
-{% else %}<a class="market-link" target="_blank" rel="noopener noreferrer" href="https://polymarket.com/event/{{ info.event_slug or g.slug }}">Polymarket ↗</a>{% endif %}
+{% set href, hint=predict_link(g) %}
+<a class="market-link" target="_blank" rel="noopener noreferrer" href="{{ href }}" aria-label="{{ hint }}" title="{{ hint }}">
+<img src="{{ url_for('static',filename='predict-fun.png') }}" width="20" height="20" alt="">
+</a>
 <details>
 <summary><span class="turn-grid" style="--n:{{ shown|length }}">
 <span><span class="market-name">{{ label(g.period) }}</span><span class="compact-period">BTC {{ '1H' if g.period=='BTC-1H' else '4H' }}</span>
-{% if unanimous %}<span class="consensus-badge" data-short="{{ '▲ 同涨' if votes[0]=='UP' else '▼ 同跌' }}">{{ '▲ 三模型一致看涨' if votes[0]=='UP' else '▼ 三模型一致看跌' }}</span>{% endif %}
+{% if unanimous %}<span class="consensus-badge">{{ '▲' if votes[0]=='UP' else '▼' }} 一致</span>{% endif %}
 <small>{{ moment(g.start) }} · {{ g.version }}</small></span>
 {% for r in shown %}<span title="{{ r.model }}"><small>{{ r.model }}</small>{{ decision(r,g.winner) }}</span>{% endfor %}
 <span><small>官方结果</small>{{ side.get(g.winner,'待结算') }}</span>

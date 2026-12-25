@@ -274,7 +274,7 @@ class ServiceTests(unittest.TestCase):
                 html = app.test_client().get("/?period=BTC-1H&page=2").get_data(as_text=True)
             self.assertIn('href="/llm" aria-current="page"', html)
             self.assertLess(html.index("同场对比"), html.index("官方已结算"))
-            self.assertLess(html.index("https://polymarket.com/event/12"), html.index("<details>"))
+            self.assertLess(html.index("https://predict.fun/market/bitcoin-up-or-down-"), html.index("<details>"))
             self.assertIn('page=1#history">上一页</a>', html)
             self.assertIn('aria-disabled="true">下一页</span>', html)
             report = dashboard(path, dict(view="split", page="bad"))
@@ -319,7 +319,7 @@ class ServiceTests(unittest.TestCase):
                 html = app.test_client().get("/llm").get_data(as_text=True)
             self.assertIn("91.7%", html)
             self.assertIn("model=deepseek/deepseek-flash&amp;period=BTC-1H", html)
-            self.assertIn("三模型一致看涨", html)
+            self.assertIn("▲ 一致", html)
             self.assertNotIn("<small>other</small>", html)
 
     def test_dashboard_unanimous_directions(self):
@@ -332,8 +332,8 @@ class ServiceTests(unittest.TestCase):
                                         info={}, models=models, start=NOW, end=NOW+3600))
         with patch("nas.llm_store.dashboard", return_value=report):
             html = app.test_client().get("/").get_data(as_text=True)
-        self.assertEqual(html.count("三模型一致看涨"), 1)
-        self.assertEqual(html.count("三模型一致看跌"), 1)
+        self.assertEqual(html.count("▲ 一致"), 1)
+        self.assertEqual(html.count("▼ 一致"), 1)
         self.assertNotIn("location.reload(", html)
 
     def test_v41_reason_length(self):

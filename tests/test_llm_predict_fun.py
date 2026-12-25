@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nas import llm_predict_fun as pf
-from nas.dashboard import app
+from nas.dashboard import app, predict_link
 from nas.llm_input import messages_for
 from nas.llm_store import dashboard, open_store
 from nas.llm_worker import settle, tick
@@ -116,6 +116,15 @@ class PredictFunTests(unittest.TestCase):
                 html = app.test_client().get("/llm").get_data(as_text=True)
             self.assertIn("https://predict.fun/market/"+SLUG, html)
             self.assertNotIn("https://polymarket.com/event/", html)
+
+    def test_predict_links_for_polymarket_rounds(self):
+        url, hint = predict_link(dict(period="BTC-4H", start=START+3600))
+        self.assertEqual(url, "https://predict.fun/market/"+SLUG)
+        self.assertIn("早 1 小时", hint)
+        url, _ = predict_link(dict(period="BTC-1H", start=START))
+        self.assertEqual(url, "https://predict.fun/market/bitcoin-up-or-down-december-24-2026-3am-et")
+        with app.test_client().get("/static/predict-fun.png") as icon:
+            self.assertEqual(icon.mimetype, "image/png")
 
     @patch.dict("os.environ", clear=True)
     def test_orderbook(self):

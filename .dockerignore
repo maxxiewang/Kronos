@@ -12,5 +12,6 @@
 !nas/templates/*.html
 !nas/static/
 !nas/static/favicon.png
+!nas/static/predict-fun.png
 !nas/static/guanchao.svg
 !nas/static/reports.js

@@ -15,6 +15,23 @@ KEYS=tuple(STRATEGIES)
 REPORTS_VERSION = hashlib.sha256((Path(app.static_folder) / "reports.js").read_bytes()).hexdigest()[:16]
 
 
+@app.template_global()
+def predict_link(game):
+    start = game["start"]
+    if game["period"] == "BTC-1H":
+        from nas.predict_live import slug_for
+        slug = slug_for(start)
+        title = "打开 Predict.fun BTC 1H"
+    else:
+        offset = start % 14400
+        slug = game["info"].get("event_slug") if game["period"] == "PREDICT-BTC-4H" else None
+        slug = slug or f"btc-updown-4h-{start-offset}"
+        title = "打开 Predict.fun BTC 4H"
+        if offset:
+            title += f"（比本场早 {offset//3600} 小时开盘）"
+    return "https://predict.fun/market/" + slug, title
+
+
 def compact(row):
     value=json.loads(row["payload"])
     value.pop("paths",None)
