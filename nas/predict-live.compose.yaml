@@ -1,0 +1,28 @@
+name: kronos-predict-executor
+services:
+  predict-executor:
+    image: ghcr.io/maxxiewang/kronos:latest
+    platform: linux/amd64
+    pull_policy: never
+    command: ["python", "-m", "nas.predict_live"]
+    environment:
+      PYTHONPATH: /opt/predict
+    env_file: ./predict.env
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - type: bind
+        source: ./outputs/llm
+        target: /signals
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./outputs/predict-live:/trades
+      - type: bind
+        source: ./predict-secrets
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped

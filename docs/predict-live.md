@@ -1,0 +1,34 @@
+# Predict.fun BTC 1H 独立执行器
+
+仅使用 DeepSeek Flash、GLM Flash 与 GPT-6.2-sol 在 Polymarket BTC 1H 同一场的有效 decision。三者同为 UP 或同为 DOWN 才执行。任一 SKIP、缺失、异常、超时、方向分歧均无订单。无需新增模型请求。两家判定价格可能不同，Predict.fun 按该场 Binance BTC/USDT 现货 1H 规则结算。
+
+按起止时间、币种、规则、交易状态及结果代币核对 Predict.fun Legacy 合约。仅买入。每小时至多提交一次，金额固定为 1 USDT。签名份额按最差可接受价格向上取整，最大单价 80¢，80¢ 时对应 1.25 份。仅使用不超过 80¢ 的深度；首次有效快照无合格卖盘就放弃整场。未成交部分立即取消。允许部分成交意味着实际收到可能不到 1 份，买入手续费也可能减少实收份额。无自动补单、卖出、赎回或授权。全天最多提交 24 USDT 买单。
+
+## 准备
+
+将 nas/predict-live.compose.yaml 与 nas/predict.env.example 放到 NAS 上原 compose.yaml 同级。使用包含 nas.predict_live 和 SDK 的新版 GHCR 镜像，原业务容器不必重建。执行器独立项目，只读挂载 outputs/llm，另写 outputs/predict-live。不要同时运行使用不同账本的副本，重启或升级保留账本。
+
+```sh
+umask 077
+mkdir -p predict-secrets outputs/predict-live
+test -f predict.env || cp predict.env.example predict.env
+chmod 600 predict.env
+chmod 700 predict-secrets
+```
+
+在 NAS 上填写 predict.env。先用 PREDICT_LIVE=0 和 [开发者 API Key](https://developers.predict.fun) 预演。预演只读市场，使用单独的 preview.sqlite3。实盘需在 PREDICT_ACCOUNT 填 [Predict Account 地址](https://predict.fun/portfolio)，将该账户对应的 Privy 钱包私钥单独保存在 predict-secrets/privy_key 纯文本文件内，权限设为 600。不要发送私钥、提交 Git、写进 llm.env 或交给 Web 和模型容器。优先使用独立小额账户。核对 [官方登录说明](https://dev.predict.fun/trading/authentication)、账户 USDT 余额与 [Legacy 授权](https://dev.predict.fun/legacy/trading/approvals)。可选填 PREDICT_RPC_URL 指向 BNB 主网 RPC。
+
+```sh
+docker pull ghcr.io/maxxiewang/kronos:latest
+docker compose -f predict-live.compose.yaml up -d
+docker compose -f predict-live.compose.yaml logs -f predict-executor
+```
+
+检查预演后，仅当需要实盘时设置 PREDICT_LIVE=1，并重新创建执行器。只处理启动后才形成的共识，不追买历史场次。停止命令不会撤销已发出的订单。
+
+```sh
+docker compose -f predict-live.compose.yaml up -d --force-recreate predict-executor
+docker compose -f predict-live.compose.yaml stop predict-executor
+```
+
+实盘在 outputs/predict-live/attempts.sqlite3 先登记再提交。ACCEPTED 表示接口接受，成交以订单查询的 filled_wei 与平台记录为准。SUBMISSION_UNKNOWN 表示结果未确认，按 hash 查单，不重发。每 30 秒查一次过去 24 小时内未确认订单，持续失败时在平台人工核对。任何情况下都不要删除账本重试。原 Web 只显示模型与模拟结果，不显示实际交易。
