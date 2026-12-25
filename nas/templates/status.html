@@ -190,6 +190,7 @@ dialog::backdrop{background:#060c16aa}
   <strong class="brand"><img src="{{ url_for('static', filename='guanchao.svg') }}" alt="">观潮</strong>
   <a href="{{ url_for('llm_page') }}" {% if request.endpoint == 'llm_page' %}aria-current="page"{% endif %}>LLM 预测</a>
   <a href="{{ url_for('page') }}" {% if request.endpoint == 'page' %}aria-current="page"{% endif %}>Kronos</a>
+{% block nav_actions %}{% endblock %}
 </nav>
 {% block content %}
 <header><div><h1>Kronos · BTC 1H / 4H 预测</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>

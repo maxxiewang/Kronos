@@ -1,11 +1,29 @@
 {% extends "status.html" %}
 {% block title %}LLM 预测 · BTC 1H / 4H{% endblock %}
+{% block nav_actions %}
+  <div class="llm-actions">
+    <span class="muted" id="worker-phase" title="页顶每 30 秒更新，下滚或展开详情时暂停">{{ phase }}</span>
+    <button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button>
+  </div>
+{% endblock %}
 {% block content %}
 <style>
-main{font-variant-numeric:tabular-nums}
+main{font-variant-numeric:tabular-nums;padding:10px 20px 24px}
+.systems{margin-bottom:12px}
+.llm-actions{margin-left:auto;display:flex;align-items:center;gap:12px;padding-bottom:6px;font-size:12px}
+.llm-actions .theme-toggle,.filters select,.filters button,.fak input,.pager a,.pager [aria-disabled]{
+  min-height:30px;height:30px;padding:4px 9px;font-size:13px;border-radius:6px;border-color:var(--border)
+}
+.llm-actions .theme-icon{font-size:15px}
 .filters,.rowline,.turn,.pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.filters{margin:20px 0 12px}
-.filters select{max-width:100%;font:inherit;min-height:38px}
+.filters{gap:6px;font-size:13px}
+.filters select{max-width:220px;min-width:0}
+.filters a{padding:4px 6px;text-decoration:none}
+.filters button{margin-left:auto}
+.filters button[aria-expanded=true]{color:var(--accent);border-color:currentColor}
+.fak{margin:8px 0 0;font-size:13px}
+.fak[hidden]{display:none}
+.performance{margin-bottom:8px;padding:8px 12px;font-size:13px;overflow-wrap:anywhere}
 .filters a,.pager a{color:var(--accent)}
 .kpis,.turn-grid,.columns{display:grid;gap:12px}
 .kpis{grid-template-columns:repeat(5,1fr)}
@@ -19,11 +37,11 @@ tbody tr:hover{background:var(--control-hover)}
 .hitbar{background:var(--border);height:4px;border-radius:3px;margin-top:6px}
 .hitbar div{background:var(--accent);height:100%;border-radius:3px}
 .notes{line-height:1.75;color:var(--muted);font-size:13px}
-.guide,.game{margin-top:10px;padding:4px 16px}
+.guide{margin-top:10px;padding:2px 12px}
 .guide summary,.game summary{line-height:1.65}
-.game>details[open] summary{color:var(--accent)}
+
 .turn{justify-content:space-between;padding:12px 0;border-block:1px solid var(--border);overflow-wrap:anywhere}
-.turn-grid{grid-template-columns:210px repeat(var(--n),minmax(0,1fr)) 108px;align-items:center;margin:-24px 0 0 22px}
+
 .turn-grid small,.model small{display:block;font-weight:400;overflow-wrap:anywhere}
 .columns{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));margin:14px 0}
 .model{border-radius:9px;background:var(--background);padding:14px;line-height:1.65;overflow-wrap:anywhere}
@@ -33,43 +51,92 @@ tbody tr:hover{background:var(--control-hover)}
 .model small{font-size:13px}
 .game .notes,.game p{overflow-wrap:anywhere}
 .game pre{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-.game{position:relative}
-.game.consensus{border-left:4px solid var(--direction)}
+.games{padding:0;overflow:hidden;border-radius:9px}
+.game{position:relative;padding:0 12px;font-size:13px}
+.game+.game::before{content:"";position:absolute;inset:0 0 auto;height:1px;background:var(--border)}
+.game:hover{background:var(--control-hover)}
+.game.consensus{box-shadow:inset 3px 0 var(--direction)}
 .consensus.up{--direction:var(--positive)}
 .consensus.down{--direction:var(--negative)}
-.consensus-badge{display:inline-block;color:var(--direction);border:1px solid currentColor;border-radius:6px;padding:0 6px;font-size:12px;white-space:nowrap}
-.game>.market-link{position:absolute;right:16px;top:14px}
-.game>details>summary{padding-right:116px}
-#history{margin:16px 0 12px}
-#history h2{margin:0 auto 0 0}
-.pager{justify-content:center;gap:10px}
-#llm-content>.pager{margin:18px 0}
-.pager a,.pager [aria-disabled]{padding:9px 12px;border:1px solid var(--control-border);border-radius:6px;text-decoration:none}
+.consensus-badge{color:var(--direction);font-size:12px;margin-left:6px}
+.game>.market-link{position:absolute;right:12px;top:0;min-height:0;height:56px;font-size:12px;text-decoration:none}
+.game>details>summary{display:flex;align-items:center;gap:10px;height:56px;padding:0 96px 0 2px;list-style:none;line-height:19px}
+.game>details>summary::-webkit-details-marker{display:none}
+.game>details>summary::before{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);flex:none}
+.game>details[open]>summary::before{transform:rotate(45deg)}
+.turn-grid{width:100%;min-width:0;align-items:center;grid-template-columns:254px repeat(var(--n),minmax(0,1fr)) 74px}
+.turn-grid>span,.turn-grid small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.turn-grid small{font-size:12px}
+#history{margin:10px 0 8px;gap:8px}
+#history h1{margin:0;font-size:17px}
+#history h1 small{font-size:12px;font-weight:400;margin-left:6px}
+.pager{justify-content:center;gap:8px;font-size:13px}
+#llm-content>.pager{margin:12px 0}
+.pager a,.pager [aria-disabled]{display:inline-flex;align-items:center;border:1px solid var(--border);background:var(--surface);text-decoration:none}
 .pager a:hover{background:var(--control-hover)}
 .pager [aria-disabled]{color:var(--muted);opacity:.6}
 @media(max-width:980px){
 .kpis{grid-template-columns:repeat(2,1fr);gap:8px}
 .kpis .panel{padding:12px}
 .kpis .panel:first-child{grid-column:1/-1}
-.turn-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:18px}
-.game>.market-link{right:10px}
-.game>details>summary{padding-right:0}
-.turn-grid>span:first-child{grid-column:1/-1;padding-right:106px}
-#history .pager{flex-basis:100%}
-.game,.guide{padding:4px 10px}
-.filters{gap:6px}
+main{padding:8px 10px 20px}
+.filters select{padding-inline:4px}
+.filters select[name=model]{max-width:170px}
+.turn-grid{grid-template-columns:238px repeat(var(--n),minmax(0,1fr)) 60px;gap:6px}
+.game>details>summary{padding-right:90px}
+.consensus-badge{font-size:11px;margin-left:2px}
 .table td:first-child,.table th:first-child{position:sticky;left:0;background:var(--surface);min-width:115px;max-width:130px;white-space:normal;overflow-wrap:anywhere}
 }
+@media(max-width:800px){
+.game{padding:0 9px}
+.game>details>summary{height:94px;padding:0;gap:6px;align-items:flex-start}
+.game>details>summary::before{margin-top:14px}
+.turn-grid{grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:5px 8px;margin-top:7px}
+.turn-grid>span:first-child{grid-column:1/-1;padding-right:112px}
+.turn-grid>span:last-child{position:absolute;right:84px;top:7px;text-align:right}
+.game>.market-link{right:8px;height:44px;font-size:11px}
+.turn-grid small{font-size:11px}
+.consensus-badge{font-size:0}
+.consensus-badge::after{content:attr(data-short);font-size:11px}
+.filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto auto}
+.filters select{max-width:100%;width:100%;padding-inline:4px}
+.filters select[name=model]{grid-column:span 2;max-width:none}
+.filters select[name=period]{grid-column:span 3}
+.filters button,.filters a{padding-inline:4px;font-size:12px}
+.filters select{font-size:12px;padding-inline:2px}
+.llm-actions{gap:6px}
+}
+@media(max-width:600px){
+.systems{gap:12px;margin-bottom:8px}
+.llm-actions .theme-toggle{padding:4px}
+.theme-label{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#worker-phase{max-width:22vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#history h1{font-size:15px}
+#history h1 small{margin-left:2px}
+.pager{gap:5px;font-size:12px}
+.pager a,.pager [aria-disabled]{padding:3px 6px;font-size:12px}
+.turn-grid{font-size:12px}
+.turn-grid>span:first-child{padding-right:116px}
+.turn-grid>span:last-child{right:90px}
+}
+@media(max-width:370px){
+.filters{gap:3px}
+.filters select{font-size:11px;padding-inline:0}
+.filters a,.filters button{padding-inline:2px;font-size:11px}
+#history h1 small{font-size:0}
+#history h1 small span{font-size:11px}
+.turn-grid .market-name{display:none}
+.turn-grid .compact-period{display:inline}
+.turn-grid>span:first-child{padding-right:110px}
+.turn-grid>span:last-child{right:84px}
+.turn-grid small{font-size:10px}
+.turn-grid{gap:5px 4px}
+}
+@media(min-width:371px){
+.compact-period{display:none}
+.fak input{font-size:16px}
+}
 </style>
-<header>
-  <div><h1>BTC 方向预测 · 模型对比</h1>
-    <div class="muted">1H / 4H　独立判断 · Polymarket / Predict.fun 分场结算 · 仅模拟</div>
-  </div>
-  <div class="header-actions">
-    <span class="muted" id="worker-phase">Worker · {{ phase }}</span>
-    <button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button>
-  </div>
-</header>
 <div id="llm-content">
 {% if unavailable %}<p class="bad">无法读取预测记录，请检查数据库挂载和权限。</p>
 {% else %}
@@ -91,22 +158,30 @@ tbody tr:hover{background:var(--control-hover)}
 <select name="version" aria-label="输入版本" onchange="this.form.submit()">
 <option value="">所有版本</option>{% for v in versions %}<option {{ 'selected' if v==version }}>{{ v }}</option>{% endfor %}
 </select>
+{{ selector('view','仅筛选场次列表',view,[('','全部场次'),('split','涨跌分歧'),('skip','该模型放弃' if model else '有模型放弃'),('pending','待结算'),('done','已结算'),('error','该模型异常' if model else '有异常')]) }}
 <a href="{{ url_for('llm_page') }}">重置</a>
+<button type="button" id="trial-toggle" aria-expanded="false" aria-controls="trial-settings">FAK 试算</button>
 </form>
+<div class="fak" id="trial-settings" hidden>
+<strong>FAK 买入试算 · 不改变持仓</strong>
+<label>每次金额 ($) <input type="number" id="budget" min="0.01" step="0.01" value="10"></label>
+<label>最高买价 (¢) <input type="number" id="cap" min="0.1" max="100" step="0.1" placeholder="不限"></label>
+<span class="muted">仅影响逐场试算</span>
+</div>
+
 {% macro link(n) %}{{ url_for('llm_page',model=model,period=period,version=version,days=days,view=view,page=n,_anchor='history') }}{% endmacro %}
 {% macro pagination() %}
 <nav class="pager" aria-label="同场对比分页">
 {% if page>1 %}<a href="{{ link(page-1) }}">上一页</a>{% else %}<span aria-disabled="true">上一页</span>{% endif %}
-<span>第 {{ page }} / {{ pages }} 页</span>
+<span>{{ page }} / {{ pages }}</span>
 {% if page<pages %}<a href="{{ link(page+1) }}">下一页</a>{% else %}<span aria-disabled="true">下一页</span>{% endif %}
 </nav>
 {% endmacro %}
-<header id="history"><h2>同场对比　<small>{{ count }} 场 · 点击展开依据与盘口</small></h2>
-{{ selector('view','仅筛选场次列表',view,[('','全部场次'),('split','涨跌分歧'),('skip','该模型放弃' if model else '有模型放弃'),('pending','待结算'),('done','已结算'),('error','该模型异常' if model else '有异常')]) }}
+<header id="history"><h1>BTC 同场对比 <small><span>{{ count }} 场</span> · 仅模拟</small></h1>
 {{ pagination() }}
 </header>
 {% if model %}
-<div class="rowline panel" style="margin-bottom:12px;overflow-wrap:anywhere">
+<div class="rowline panel performance">
 <strong>{{ model }} · {{ label(period) if period else '全部周期' }}</strong>
 <span>出手命中率 <b class="accent">{{ rate(performance.hits,performance.settled) }}</b></span>
 <span>已结算出手 {{ performance.settled }} 场</span>
@@ -114,12 +189,6 @@ tbody tr:hover{background:var(--control-hover)}
 <small>共 {{ performance.total }} 场 · 场次状态仅筛选下方列表</small>
 </div>
 {% endif %}
-<div class="fak">
-<strong>FAK 买入试算 · 不改变持仓</strong>
-<label>每次金额 ($) <input type="number" id="budget" min="0.01" step="0.01" value="10"></label>
-<label>最高买价 (¢) <input type="number" id="cap" min="0.1" max="100" step="0.1" placeholder="不限"></label>
-<span class="muted">仅影响逐场试算 · 浏览器本地时间 · 页顶每 30 秒更新 · 下滚或展开详情时暂停</span>
-</div>
 {% set side={'UP':'涨','DOWN':'跌','SKIP':'放弃'} %}
 {% set errors={'late':'超时','invalid':'格式异常','pending':'请求中','error':'调用失败','interrupted':'已中断'} %}
 {% macro decision(r,w) %}
@@ -128,21 +197,22 @@ tbody tr:hover{background:var(--control-hover)}
 {% else %}{{ side[r.decision] }}{% if w %} <b class="{{ 'positive' if w==r.decision else 'negative' }}">{{ '命中' if w==r.decision else '未中' }}</b>{% endif %}
 {% endif %}
 {% endmacro %}
+<div class="panel games">
 {% for g in games %}
 {% set info=g.info %}
 {% set pf=g.period=="PREDICT-BTC-4H" %}
 {% set shown=g.models|selectattr('model','equalto',model)|list if model else g.models %}
 {% set votes=g.models|selectattr('status','equalto','ok')|map(attribute='decision')|list %}
 {% set unanimous=g.models|length==3 and votes in (['UP']*3, ['DOWN']*3) %}
-<div class="panel game{% if unanimous %} consensus {{ votes[0]|lower }}{% endif %}">
+<div class="game{% if unanimous %} consensus {{ votes[0]|lower }}{% endif %}">
 {% if pf %}<a class="market-link" target="_blank" rel="noopener noreferrer" href="https://predict.fun/market/{{ info.event_slug }}">Predict.fun ↗</a>
 {% else %}<a class="market-link" target="_blank" rel="noopener noreferrer" href="https://polymarket.com/event/{{ info.event_slug or g.slug }}">Polymarket ↗</a>{% endif %}
 <details>
 <summary><span class="turn-grid" style="--n:{{ shown|length }}">
-<span>{{ label(g.period) }}
-{% if unanimous %}<span class="consensus-badge">{{ '▲ 三模型一致看涨' if votes[0]=='UP' else '▼ 三模型一致看跌' }}</span>{% endif %}
+<span><span class="market-name">{{ label(g.period) }}</span><span class="compact-period">BTC {{ '1H' if g.period=='BTC-1H' else '4H' }}</span>
+{% if unanimous %}<span class="consensus-badge" data-short="{{ '▲ 同涨' if votes[0]=='UP' else '▼ 同跌' }}">{{ '▲ 三模型一致看涨' if votes[0]=='UP' else '▼ 三模型一致看跌' }}</span>{% endif %}
 <small>{{ moment(g.start) }} · {{ g.version }}</small></span>
-{% for r in shown %}<span><small>{{ r.model }}</small>{{ decision(r,g.winner) }}</span>{% endfor %}
+{% for r in shown %}<span title="{{ r.model }}"><small>{{ r.model }}</small>{{ decision(r,g.winner) }}</span>{% endfor %}
 <span><small>官方结果</small>{{ side.get(g.winner,'待结算') }}</span>
 </span></summary>
 <div class="turn">
@@ -197,6 +267,7 @@ tbody tr:hover{background:var(--control-hover)}
 </details>
 </div>
 {% else %}<div class="panel muted">当前筛选范围内暂无预测场次。</div>{% endfor %}
+</div>
 {{ pagination() }}
 <div class="kpis">
 {% for label,value,extra in [('官方已结算',totals.done or 0,' / ' ~ (totals.n or 0) ~ ' 场'),('待结算',(totals.n or 0)-(totals.done or 0),' 场'),('涨跌分歧',totals.split or 0,' 场'),('该模型放弃' if model else '全员放弃',totals.skipped or 0,' 场'),('异常回答',totals.errors or 0,' / ' ~ (totals.attempts or 0) ~ ' 次')] %}
@@ -262,7 +333,18 @@ document.addEventListener('toggle', async event => {
 }, true);
 
 function initializePredictions(){
-  for (const cell of document.querySelectorAll('[data-time]')) cell.textContent = new Date(Number(cell.dataset.time)*1000).toLocaleString();
+  const toggle = document.getElementById('trial-toggle');
+  const settings = document.getElementById('trial-settings');
+  if(toggle) toggle.addEventListener('click',()=>{
+    settings.hidden = !settings.hidden;
+    toggle.setAttribute('aria-expanded', String(!settings.hidden));
+  });
+  const shortTime = new Intl.DateTimeFormat('zh-CN', {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+  for(const cell of document.querySelectorAll('[data-time]')){
+    const date = new Date(Number(cell.dataset.time)*1000);
+    cell.title = date.toLocaleString();
+    cell.textContent = cell.closest('.turn-grid') ? shortTime.format(date) : cell.title;
+  }
   const budget = document.getElementById('budget'), cap = document.getElementById('cap');
   function recalculate(){
     for(const box of document.querySelectorAll('.fill')){
@@ -300,7 +382,7 @@ initializePredictions();
 
 function canUpdate(){
   return !document.hidden && window.scrollY === 0 && !getSelection().toString()
-    && !document.querySelector('details[open],#llm-content :focus');
+    && !document.querySelector('details[open],#trial-settings:not([hidden]),#llm-content :focus');
 }
 async function updatePredictions(){
   try {
