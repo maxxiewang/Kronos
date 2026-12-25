@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from nas.feeds import GAMMA, SERIES, Feeds, epoch
+from nas.feeds import Feeds, epoch
 from nas.inference import LOOKBACK, Models
 from nas.strategies import STRATEGIES, entry_reason
 from scripts.public_market_data import ROOT, fetch_json, save_bytes, save_json, utc
@@ -18,6 +18,40 @@ def cached(path, url, params):
     data = fetch_json(url, params)
     save_bytes(path, gzip.compress(json.dumps(data).encode()))
     return data
+
+
+GAMMA = "https://gamma-api.polymarket.com"
+SERIES = {"BTC-1H":10114, "BTC-4H":10331}
+
+
+class HistoricalMarkets:
+    def market_data(self, raw, strategy_key, event=None):
+        strategy=STRATEGIES[strategy_key]
+        slug=raw["slug"]
+        prefix=f"btc-updown-{strategy.interval}-"
+        timestamp_slug=slug.startswith(prefix)
+        legacy_hourly=strategy.hours==1 and slug.startswith("bitcoin-up-or-down-")
+        if not timestamp_slug and not legacy_hourly:
+            raise ValueError(f"Unexpected market {slug}")
+        sides=dict(zip(json.loads(raw["outcomes"]),json.loads(raw["clobTokenIds"])))
+        if set(sides)!={"Up","Down"}:
+            raise ValueError(f"Unexpected outcome tokens: {slug}")
+        reported_start=raw.get("eventStartTime") or (event or {}).get("startTime")
+        if legacy_hourly and not reported_start:
+            raise ValueError(f"{slug}: missing opening time")
+        start=epoch(reported_start) if reported_start else int(slug.removeprefix(prefix))
+        if timestamp_slug and int(slug.removeprefix(prefix))!=start:
+            raise ValueError(f"{slug}: opening metadata conflicts with slug")
+        if (event or {}).get("startTime") and epoch(event["startTime"])!=start:
+            raise ValueError(f"{slug}: event and market opening times differ")
+        end=epoch(raw["endDate"])
+        if (event or {}).get("endDate") and epoch(event["endDate"])!=end:
+            raise ValueError(f"{slug}: event and market ending times differ")
+        if end-start!=strategy.hours*3600 or start%3600:
+            raise ValueError(f"{slug} does not have an aligned {strategy.interval} window")
+        event_slug = (event or {}).get("slug") or slug
+        return dict(slug=slug,event_slug=event_slug,asset="BTC",strategy=strategy_key,start=start,end=end,condition=raw["conditionId"],
+                    tokens=sides,resolution_source=raw.get("resolutionSource"),closed=bool(raw.get("closed")))
 
 
 class BinanceCache(Feeds):
@@ -43,7 +77,7 @@ class BinanceCache(Feeds):
 def settled_markets(raw, key, start, end):
     params = dict(series_id=SERIES[key], closed="true", limit=100, order="startTime",
                   ascending="true", start_time_min=utc(start), start_time_max=utc(end))
-    feeds = Feeds()
+    feeds = HistoricalMarkets()
     windows = {}
     seen = set()
     while True:

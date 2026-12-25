@@ -22,21 +22,26 @@ class TestPredictLive(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.executescript("""CREATE TABLE predictions(slug,model,status,decision,received);
-            CREATE TABLE markets(slug,period,start,end,winner);""")
-        db.execute("INSERT INTO markets VALUES('s','BTC-1H',?,?,NULL)",(T,T+3600))
+            CREATE TABLE markets(slug,period,start,end,winner,market);""")
+        info=dict(slug="predict.fun:"+SLUG, event_slug=SLUG, strategy=live.pf.HOUR, market_id="27",
+                  resolution_source=live.pf.SPOT, start=T, end=T+3600)
+        db.execute("INSERT INTO markets VALUES(?,?,?,?,NULL,?)",
+                   (info["slug"],live.pf.HOUR,T,T+3600,json.dumps(info)))
         for m in live.MODELS:
-            db.execute("INSERT INTO predictions VALUES('s',?,'ok','UP',?)",(m,T+5))
-        self.assertEqual(live.consensus(db,T,T+7,T),"UP")
+            db.execute("INSERT INTO predictions VALUES(?,?,'ok','UP',?)",(info["slug"],m,T+5))
+        self.assertEqual(live.consensus(db,T,T+7,T),("UP",27))
         self.assertIsNone(live.consensus(db,T,T+7,T+6))
         for side in ("DOWN","SKIP",None):
             db.execute("UPDATE predictions SET decision=? WHERE rowid=1",(side,))
             self.assertIsNone(live.consensus(db,T,T+7,T))
         db.execute("UPDATE predictions SET decision='DOWN'")
-        self.assertEqual(live.consensus(db,T,T+7,T),"DOWN")
+        self.assertEqual(live.consensus(db,T,T+7,T),("DOWN",27))
         db.execute("UPDATE predictions SET status='late' WHERE rowid=1")
         self.assertIsNone(live.consensus(db,T,T+7,T))
         db.execute("UPDATE predictions SET status='ok'")
-        db.execute("UPDATE markets SET period='BTC-4H'")
+        db.execute("UPDATE markets SET period='BTC-1H'")
+        self.assertIsNone(live.consensus(db,T,T+7,T))
+        db.execute("UPDATE markets SET period='PREDICT-BTC-4H'")
         self.assertIsNone(live.consensus(db,T,T+7,T))
 
     def test_market(self):
@@ -117,7 +122,7 @@ class TestPredictLive(unittest.TestCase):
             client = Mock(builder=builder,account=account)
             client.call.side_effect = respond
             with patch("nas.predict_live.time.time",return_value=T+1):
-                live.execute(db,client,T,side)
+                live.execute(db,client,T,side,27)
             self.assertEqual(client.call.call_count,3)
             self.assertEqual(db.execute("SELECT status FROM attempts").fetchone(),("ACCEPTED",))
 
@@ -127,7 +132,7 @@ class TestPredictLive(unittest.TestCase):
         self.addCleanup(db.close)
         client = Mock(builder=None)
         client.call.side_effect=[CATEGORY,BOOK]
-        live.execute(db,client,T,"UP")
+        live.execute(db,client,T,"UP",27)
         self.assertEqual(client.call.call_count,2)
         self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0],"DRY_RUN")
 
@@ -140,8 +145,8 @@ class TestPredictLive(unittest.TestCase):
         client.call.side_effect=[CATEGORY,BOOK,TimeoutError(),CATEGORY,BOOK,
             dict(order={"hash":"0x123"},marketId=27,status="CANCELLED",amountFilled="200000000000000000")]
         with self.assertRaises(TimeoutError):
-            live.execute(db,client,T,"UP")
-        live.execute(db,client,T,"UP")
+            live.execute(db,client,T,"UP",27)
+        live.execute(db,client,T,"UP",27)
         self.assertEqual(sum(c.args[0]=="/orders" for c in client.call.call_args_list),1)
         live.reconcile(db,client)
         self.assertEqual(db.execute("SELECT status,filled_wei FROM attempts").fetchone(),
@@ -153,7 +158,7 @@ class TestPredictLive(unittest.TestCase):
         self.addCleanup(db.close)
         client = Mock()
         client.call.side_effect=[CATEGORY,dict(BOOK,asks=[[.81,10]])]
-        live.execute(db,client,T,"UP")
+        live.execute(db,client,T,"UP",27)
         self.assertEqual(client.call.call_count,2)
         self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0],"NO_ASK_AT_OR_BELOW_80")
 
@@ -202,8 +207,8 @@ class TestPredictLive(unittest.TestCase):
                 client.call.side_effect=[CATEGORY,BOOK,live.ApiError("POST","/orders",http,{"error":code}),
                                          CATEGORY,BOOK]
                 with self.assertLogs(level="ERROR") as logs:
-                    live.execute(db,client,T,"UP")
-                    live.execute(db,client,T,"UP")
+                    live.execute(db,client,T,"UP",27)
+                    live.execute(db,client,T,"UP",27)
                 self.assertIn("error="+(code or "no_error_code"),logs.output[0])
                 self.assertIn("status="+expected,logs.output[0])
                 self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0],expected)
@@ -299,10 +304,10 @@ class TestPredictLive(unittest.TestCase):
             dict(order={"hash":"0x123"},marketId=27,status="CANCELLED",amountFilled="0"),
             CATEGORY,BOOK]
         with self.assertLogs(level="INFO") as logs:
-            live.execute(db,client,T,"UP",trace)
+            live.execute(db,client,T,"UP",27,trace)
             live.reconcile(db,client)
             live.reconcile(db,client)
-            live.execute(db,client,T,"UP")
+            live.execute(db,client,T,"UP",27)
         self.assertEqual(trace.digest,"0x123")
         trace.ready.wait.assert_not_called()
         self.assertEqual(db.execute("SELECT status,filled_wei FROM attempts").fetchone(),("CANCELLED","0"))
@@ -342,3 +347,13 @@ class TestPredictLive(unittest.TestCase):
         self.assertTrue(trace.ready.is_set())
         self.assertIn("OSError",logs.output[0])
         self.assertNotRegex(str(logs.output),"private|secret")
+
+    def test_mismatched_signal_cannot_order(self):
+        db=live.ledger(":memory:")
+        self.addCleanup(db.close)
+        client=Mock()
+        client.call.return_value=CATEGORY
+        with self.assertRaisesRegex(ValueError,"signal market changed"):
+            live.execute(db,client,T,"UP",28)
+        client.call.assert_called_once_with("/categories/"+SLUG)
+        self.assertIsNone(db.execute("SELECT 1 FROM attempts").fetchone())

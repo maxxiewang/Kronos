@@ -1,6 +1,13 @@
 # BTC 1H / 4H 实时方向预测
 
-从仓库根目录操作。新增的 `nas/llm.compose.yaml` 使用独立的 Compose 项目名 `kronos-llm`。原 Kronos 的镜像、容器、端口、策略和数据库都不需要更新。新 Web 容器从原状态目录只读展示 Kronos，同时在顶部提供 LLM 预测入口。原先运行的 3083 页面保持原样。
+线上 BTC 1H、4H 只使用 Predict.fun。预测与结算服务不再请求 Polymarket。历史 Polymarket 数据保留在原 SQLite 中，停止查单和结算，不再展示或计入统计，也不会用其他平台的胜方回填。旧版 Predict.fun 4H 记录仍显示，待结算场次继续核对。
+
+## 从旧版升级
+
+- 先停止旧的 predict-executor，再同步升级 LLM Worker、Kronos Worker、Web 和 1H 执行器。使用合并部署时，更新已有服务使用的镜像并重新创建容器。使用单独的源码构建时，还需同步 nas/ 并重建 LLM 镜像。请移除旧版 predict-fix Python 文件覆盖挂载，保留数据、密钥和网络挂载。保留 outputs/llm、outputs/predict-live 和 state，不需要清库。
+- 服务启动后确认 LLM Worker 输出 `Predict.fun BTC 1H / 4H · btc-v4.2`。两周期每天分别最多 24 和 6 场，三模型共最多 90 次请求。原 `PREDICT_FUN_4H=0` 仍会关闭新 4H 预测，默认启用。
+- 公开场次、方向预测和官方结算无需行情密钥。盘口由各 Worker 自己读取 `PREDICT_FUN_API_KEY`。仅给执行器配置 predict.env 不会把密钥传给其他容器。要启用盘口模拟，给 llm-worker 使用的 llm.env 或独立部署的 nas/.env 单独配置行情密钥。若还需 Kronos 状态页盘口，可另给 kronos-worker 配置同名变量。无需把私钥或整个 predict.env 提供给预测服务。
+- 仅有 1H 实盘执行器。已启用实盘时，重启后将使用新产生的 Predict.fun 1H 共识。确认交易模式后再启动，详见 [执行器说明](predict-live.md)。4H 不会自动下实盘单。
 
 ## 先预览看板
 
@@ -33,7 +40,7 @@ docker compose -f nas/llm.compose.yaml up -d --build web
 
 CCAPI 按 [ccapi.us API 文档](https://ccapi.us/docs/api/) 使用独立 Bearer 密钥和 Chat Completions 接口。确认账户属于 ccapi.us 后，在 nas/.env 的 CCAPI_API_KEY 填入该站专用令牌即可启用 gpt-6.2-sol。密钥分组决定可用模型和价格，见[实时目录](https://ccapi.us/api/geo/catalog/gpt)。留空则跳过。启用后该第三方网关会收到与其他模型相同的提示词和行情。
 
-百炼默认使用北京地域在线推理地址。默认启用腾讯云的 deepseek/deepseek-flash 和 glm-5.3-flash。DASHSCOPE_MODELS 留空时，百炼即使存在密钥也不会发起请求。也可以使用百炼控制台显示的业务空间专属地址，保留 /compatible-mode/v1。参见[百炼 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/)。各网关共享同一场次的 V4.1 消息、模型默认思考设置和截止时间。百炼请求采用流式传输，仅拼接最终回答并保存用量，缺少完成标志的响应不计入命中率。仅修改 .env 后也需重新创建独立 LLM Worker 才能加载新配置。
+百炼默认使用北京地域在线推理地址。默认启用腾讯云的 deepseek/deepseek-flash 和 glm-5.3-flash。DASHSCOPE_MODELS 留空时，百炼即使存在密钥也不会发起请求。也可以使用百炼控制台显示的业务空间专属地址，保留 /compatible-mode/v1。参见[百炼 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/)。各网关共享同一场次的 V4.2 消息、模型默认思考设置和截止时间。百炼请求采用流式传输，仅拼接最终回答并保存用量，缺少完成标志的响应不计入命中率。仅修改 .env 后也需重新创建独立 LLM Worker 才能加载新配置。
 
 ```sh
 docker compose -f nas/llm.compose.yaml --profile predict up -d --build worker
@@ -41,7 +48,7 @@ docker compose -f nas/llm.compose.yaml logs -f worker
 docker compose -f nas/llm.compose.yaml stop worker
 ```
 
-## btc-v4.1 方向倾向与出手决策
+## btc-v4.2 方向倾向与出手决策
 
 沿用 V3 行情、默认思考模式和网关配置。一次调用返回 bias、decision、confidence 和 reason。bias 为被要求二选一时的 UP 或 DOWN 倾向，decision 只能等于 bias 或 SKIP。优势较小但有可靠依据且符合目标周期时可以出手，不要求所有指标一致。缺少方向依据、多空基本平衡或主要靠猜测时放弃。提示要求依据不超过 300 字。超长文本保留完整依据，在网页折叠显示，不影响有效决策。依据缺失、非字符串或空白仍判异常。旧版因超长被拒的记录仅补充原因，不追溯改变统计或补录盘口。confidence 描述方向倾向，可以为空，不设出手阈值或放弃配额。缺失方向、方向冲突均为格式异常。放弃不请求盘口。
 
@@ -57,12 +64,12 @@ Worker 启动时为旧 predictions 表新增可空的 bias 列。旧记录不回
 
 MACD 采用 EMA12 减 EMA26，信号线为 MACD 的 EMA9，柱值为两者之差，不乘 2。EMA20 对 EMA50、MACD 对信号线各有一个最新交叉字段。按展示精度，前差值小于等于零、最新差值大于零记 up，反之记 down，其余为 none。consecutive_higher_lows 只统计输入窗口末尾连续严格抬高的低点次数，遇相等或下降即停止。旧版记录保留原版本，按版本独立统计。
 
-- 每个 UTC 整点起的 240 秒内查询 Polymarket 实际 BTC 1H 和 4H 场次。4H 按市场开盘对齐。不开历史补预测。两个周期同时发现时共用一个行情快照，模型并发请求，最多同时 10 个请求。保持模型默认思考模式，每个模型须在开盘后 240 秒内发出请求，独立等待时间从请求发出起算。nas/.env 中 LLM_MODEL_TIMEOUT_SECONDS 默认 600 秒，连接超时最多 30 秒。达到等待上限或场次结束时仍未收到的结果标为超时，不计入成绩。实时 Worker 在后台并发请求，每轮单独写入已完成结果，继续更新心跳、探测其他场次和查询结算。读取超时限制网络空闲时间，迟到的响应即使返回也不入分。
+- 每个 UTC 整点起的 240 秒内查询 Predict.fun BTC 1H 场次。UTC 00、04、08、12、16、20 时同时查询 4H。不开历史补预测。两个周期同时发现时共用一个行情快照，模型并发请求，最多同时 10 个请求。保持模型默认思考模式，每个模型须在开盘后 240 秒内发出请求，独立等待时间从请求发出起算。nas/.env 中 LLM_MODEL_TIMEOUT_SECONDS 默认 600 秒，连接超时最多 30 秒。达到等待上限或场次结束时仍未收到的结果标为超时，不计入成绩。实时 Worker 在后台并发请求，每轮单独写入已完成结果，继续更新心跳、探测其他场次和查询结算。读取超时限制网络空闲时间，迟到的响应即使返回也不入分。
 - 输入为 Binance BTCUSDT 永续已收盘的 5m、15m、1h、4h 各 12、16、24、18 根 OHLCV，按时间正序。4h 从本次开盘向前聚合。技术指标含 EMA20/50、RSI14、MACD 12/26/9、ATR14、相对前 20 根均量。
 - 16 个附加数值含 15m、1h、4h 主动买入占比及 OI 变化率，最近已结算资金费率和 7 天分位，4h、24h 区间位置，24h VWAP 偏离，1h、4h 的 ATR/收盘价过去 30 天分位及 ER12，1h 成交量过去 30 天分位。OI 最多滞后 5 分钟。分位使用百分制，ER 在 0 到 1 之间。
-- 模型仅看到任务时间、市场标识、结算来源和行情，不提供盘口、历史战绩或工具。模型输入不含实时 Chainlink TWAP 与开盘参考价，不用 Binance 冒充结算价。官方结算按 Gamma 已关闭合约及确定的胜方读取。
+- 模型仅看到任务时间、市场标识、结算来源和行情，不提供盘口、历史战绩或工具。模型不接收本场参考价格。两周期都只使用 Predict.fun 公布的官方胜方。
 - 保存位置为 outputs/llm/btc_1h_4h.sqlite3。markets 保存场次、版本、完整请求消息和官方胜方，predictions 保存模型、响应、耗时、返回后查询到的方向盘口和状态。修改特征或提示词时同步更新 nas/llm_input.py 的 VERSION。
-- 每场请求前持久化占位。进程重启会将未完成项标为 interrupted，不重发。超时、无效响应和接口错误单列。命中率分母仅含已结算的有效方向决策。卖一为参考报价，未接入真实下单。
+- 每场请求前持久化占位。进程重启会将未完成项标为 interrupted，不重发。超时、无效响应和接口错误单列。命中率分母仅含已结算的有效方向决策。预测服务本身不提交交易。
 
 ## 离线验证
 
@@ -71,33 +78,36 @@ MACD 采用 EMA12 减 EMA26，信号线为 MACD 的 EMA9，柱值为两者之差
 TMPDIR="$PWD/outputs/llm" .venv/bin/python -m nas.smoke
 ```
 
-测试使用本地合成行情和模拟接口。上线前需核验 NAS 访问 Binance、Gamma、CLOB 和所选网关的连通性、模型响应结构及延迟。
+测试使用本地合成行情和模拟接口。上线前需核验 NAS 访问 Binance、Predict.fun 和所选网关的连通性、模型响应结构及延迟。
 
 ## 历史输入回放
 
 在仓库根目录运行 `.venv/bin/python -m scripts.replay_llm_inputs`。回放覆盖 2026-08-15 至 08-21 UTC 的开盘场次，BTC 1H 共 168 场、4H 共 42 场。读取 data/backtest/polymarket 下的市场及官方标签，缺失的 Binance USD-M 月度 K 线、资金费率和每日 metrics 从 data.binance.vision 下载到 data/raw/binance/um。1H 历史市场表未包含结算来源，保留 null。4H 使用归档中的来源。
 
-回放使用与 Worker 相同的行情处理、输入校验、请求、响应解析、入库和结算函数。模拟网关固定返回 bias=DOWN、decision=SKIP，使用独立临时数据库，不连接付费网关。按数据时间戳截断，不模拟交易所发布延迟。核验的是输入管线和标签匹配，不评估预测胜率、成交或收益。
+此脚本只复现历史 v4.1 输入与归档标签，与实时调度和结算隔离。模拟网关固定返回 bias=DOWN、decision=SKIP，使用独立临时数据库，不连接付费网关。按数据时间戳截断，不模拟交易所发布延迟。核验的是输入管线和标签匹配，不评估预测胜率、成交或收益。
 
 产物位于 `outputs/llm/binance_polymarket_BTC_1h_4h_20260815_20260821_btc-v4.1/`。audit.csv 为逐场核对表，summary.json 为统计，两个 request.json 为第一组同期开盘场次发送的请求示例。bytes_utf8 是消息 JSON 的字节数。
 
 ## Web 同场对比与结算复盘
 
-首页 `/` 和 `/llm` 都显示 LLM 预测，Kronos 在 `/status`。同场对比排在统计区上方，列表首尾都可翻页，点击每行周期右侧的图标可打开 Predict.fun 的 BTC 场次。1H 按开盘时刻匹配，4H 按包含该开盘时刻的 UTC 四小时窗口匹配。两平台开盘时间错开时，图标悬停提示会注明时差。链接不改变列表中标明的预测与结算来源。
+首页 `/` 和 `/llm` 都显示 LLM 预测，Kronos 在 `/status`。同场对比排在统计区上方，列表首尾都可翻页，点击每行周期右侧的图标可打开 Predict.fun 的 BTC 场次。图标直达当前记录对应的原场次。
 
 页面停留在顶部时每 30 秒后台更新一次。向下滚动、展开详情或操作表单时暂停更新。同一场恰好有三个模型且全部有效出手、方向相同时，场次旁显示「▲ 一致」或「▼ 一致」。标记仅表示预测方向一致，命中与否以官方结算为准。
 
-顶部可组合筛选模型、市场周期、开盘时间和输入版本。例如先选 DeepSeek 的具体模型，再选 Polymarket · BTC 1H，即可查看该模型的逐场判断、出手命中率和模拟持仓。出手命中率为命中场数除以已结算的出手场数。场次状态只影响列表。单模型模式下，放弃和异常仅看所选模型，三模型一致、涨跌分歧和共同出手仍按同场全部模型判断。涨跌分歧指同场有效决策同时有 UP 和 DOWN。共同出手按当前筛选范围内同周期、同版本出现过的全部模型计算，至少两家，且都给出有效方向并已结算。更换模型阵容后可缩小日期范围。放弃只核对倾向，失败和超时独立展示。
+顶部可组合筛选模型、市场周期、开盘时间和输入版本。例如先选 DeepSeek 的具体模型，再选 Predict.fun · BTC 1H，即可查看该模型的逐场判断、出手命中率和模拟持仓。出手命中率为命中场数除以已结算的出手场数。场次状态只影响列表。单模型模式下，放弃和异常仅看所选模型，三模型一致、涨跌分歧和共同出手仍按同场全部模型判断。涨跌分歧指同场有效决策同时有 UP 和 DOWN。共同出手按当前筛选范围内同周期、同版本出现过的全部模型计算，至少两家，且都给出有效方向并已结算。更换模型阵容后可缩小日期范围。放弃只核对倾向，失败和超时独立展示。
 
-当前 [BTC 1H](https://polymarket.com/event/btc-updown-1h-1798088400) 与 [BTC 4H](https://polymarket.com/event/btc-updown-4h-1798088400) 比较起止时刻 Chainlink BTC/USD 的 60 秒 TWAP，终值不低于起点判涨。以每场原文为准。发现时保存可用规则与参考价，结算时按事件、市场和 condition ID 核对后补充 Gamma 的 priceToBeat 与 finalPrice。元数据缺失不影响官方兑付判定，旧场次不回填。结算记录时间取 closedTime，缺失时取确认时间。以上复盘信息不进入 V4.1 模型请求。
+### 结算规则
 
-### Polymarket 模拟持仓
+- BTC 1H 每个整点开盘，按纽约时间生成[场次地址](https://predict.fun/market/bitcoin-up-or-down-december-25-2026-8am-et)，使用 Binance 现货 BTC/USDT 对应小时线开盘和收盘价。BTC 4H 按 [Predict.fun 四小时场次](https://predict.fun/market/btc-updown-4h-1798171200) 的 Atlas BTC/USDT 1090 起止价格规则。两者持平判涨。行情分析仍使用已收盘的 Binance USD-M 永续 K 线。
+- 结算核对场次、起止时刻、市场 ID、规则和两个结果 ID。场次及市场都为 RESOLVED 且官方 resolution 与 WON / LOST 一致时才登记胜方。未决时等待，参考价格仅展示，不自行推算胜负。记录的结算时间为本服务确认时间。若页面结构变动或市场规则不符，暂停该场，不切换平台。
 
-每个模型的有效 UP / DOWN 决策返回后，Worker 对相应的方向代币请求一次 [CLOB 卖盘](https://docs.polymarket.com/api-reference/market-data/get-order-book)。单独模拟每个模型，互不消耗其他模型的深度。以实际收到的快照为准，不还原模型返回瞬间的历史盘口。无需钱包或签名，不下单。SKIP、超时和异常不建仓。
+### Predict.fun 模拟持仓
+
+模型给出有效 UP / DOWN 时，Worker 独立请求一次[盘口](https://dev.predict.fun/api/markets/get-market-orderbook)。UP 取卖盘，DOWN 取 UP 买盘的互补价。未配置行情密钥或盘口无法获取时保留方向与固定价基准，不虚构成交。SKIP、超时和异常不建仓。
 
 - 默认每次买入本金 10 美元，不含费，最高价 100¢。可在 Worker 环境文件设置 `LLM_PM_BUDGET_USD`（至少 1 美元，精确到分）及 `LLM_PM_CAP_CENTS`（大于 0，至多 100）。重建 Worker 后只影响新信号。
-- 逐档消耗限价内卖单，数量向下取整到 0.01 份，余款取消。保守要求累计可买份数达到盘口最小单量。校验市场与代币、开盘及结束时间、快照时效。取价耗时或快照年龄超过 10 秒、买卖价交叉、无可用深度等均不建仓，方向记录照常保留。模型独立试算，不考虑传输期间盘口变化和其他交易者抢单。
-- 入场快照与成交明细保存在 predictions.quote 的 paper 字段，官方 winner 决定持仓是否已结算。命中每份兑付 1，未中兑付 0。按 [官方手续费公式](https://docs.polymarket.com/trading/fees) 和市场 feeSchedule 逐档估算费用，费率未知仅列毛盈亏。净收益率分母为纳入净盈亏的已结算本金与费用。旧记录不回填。页面手动试算独立，按快照展示毛盈亏。
+- 逐档消耗限价内卖单，数量向下取整到 0.01 份，余款取消。有最小单量时核验，未提供时仅估算。校验市场与方向、开盘及结束时间、快照时效。取价耗时或快照年龄超过 10 秒、买卖价交叉、无可用深度等均不建仓，方向记录照常保留。模型独立试算，不考虑传输期间盘口变化和其他交易者抢单。
+- 入场快照与成交明细保存在 predictions.quote 的 paper 字段，官方 winner 决定持仓是否已结算。命中每份兑付 1，未中兑付 0。模拟仅展示毛盈亏，未扣平台费用，未模拟链上结算风险。毛收益率按已实现毛盈亏除以已结算本金计算。旧记录不回填。
 - 模型表现表和单场记录对所有市场保留原 50¢ 每场 1 份的固定价基准。盘口持仓仅作额外模拟，与基准独立统计。配置错误不会阻止方向预测与手动试算。
 
 ## 复用现有 NAS 的 Mihomo
@@ -113,11 +123,3 @@ docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --pr
 ```
 
 补充配置将原 state/ 只读挂载到新 Web，只有 Worker 的公开行情、盘口和结算请求使用 Mihomo。模型网关保持原网络设置。首次构建需要 Docker 能拉取 Python 镜像及安装依赖。检查新服务可运行 `docker compose -p kronos-llm -f nas/llm.compose.yaml -f nas/llm.mihomo.yaml --profile predict ps`。避免打印未脱敏的 Compose 配置。若使用其他状态目录，先将 KRONOS_STATE_DIR 设为实际绝对路径，同时调整上方文件检查路径。
-
-## Predict.fun BTC 4H
-
-LLM Worker 默认增加 Predict.fun BTC 4H。沿用现有模型配置和 V4.1 特征，三模型每天最多新增 18 次预测请求。可在 Worker 环境文件中设置 `PREDICT_FUN_4H=0` 停止新增场次，已记录的场次仍会查询结算。无需修改 Kronos 或重建数据库。
-
-- Predict.fun 在 UTC 00、04、08、12、16、20 时检查对应的 [公开市场页](https://predict.fun/market/btc-updown-4h-1798056000)。必须匹配页面的起止时间、市场 ID、Up/Down 结果和 Atlas BTC/USDT 1090 规则。站点数据结构变化、页面缺失或规则不符时跳过该场，不借用其他平台的报价或胜方。
-- 两家都用 Binance USD-M BTCUSDT 作分析输入。以各自实际开盘点 T 为截止，最后一根 4H 覆盖 [T−4h,T)，其他指标同步重新计算。只有同一开盘点可共享行情。Polymarket 继续使用实际场次，不能硬编码一小时偏移。即使两家同期开盘且 slug 相同，也为两家分别发送任务，记录独立模型回答、盘口与结算。Predict.fun 在库中使用 predict.fun: 前缀和 PREDICT-BTC-4H 分组。
-- 结算取 Predict.fun 已确认的胜方，记录时间为本服务确认时间。参考价格来自市场页。应用只解析公开页内的结构化数据，页面布局变动可能需适配。[盘口接口](https://dev.predict.fun/api/markets/get-market-orderbook) 需要单独的 `PREDICT_FUN_API_KEY`，仅供 Worker 使用。缺少时仅保留方向与固定价模拟。Down 卖盘按 Up 买盘的互补价格计算，未返回最小单量时无法核验该限制。

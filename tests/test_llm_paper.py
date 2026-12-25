@@ -12,9 +12,9 @@ from nas.llm_worker import collect, settle, submit, predict
 from concurrent.futures import ThreadPoolExecutor
 
 T = 1798099200
-MARKET = dict(start=T, end=T+3600, condition="c", strategy="BTC-1H", slug="slug",
+MARKET = dict(start=T, end=T+3600, market_id="42", strategy="PREDICT-BTC-1H", slug="predict.fun:slug",
               tokens={"Up":"up","Down":"down"}, taker_rate=0.01)
-BOOK = dict(condition="c", asset_id="up", timestamp=T+7, fetched_at=T+8, min_size=5,
+BOOK = dict(market_id="42", side="UP", timestamp=T+7, fetched_at=T+8, min_size=5,
             bid=0.39, ask=0.40, asks=[[0.4,10],[0.5,100]])
 
 
@@ -25,9 +25,9 @@ class PaperTests(unittest.TestCase):
         entry = simulate(MARKET,"UP",T+6,BOOK)
         self.assertEqual((entry["status"],entry["spent"],entry["shares"]),("filled",10,22))
         self.assertAlmostEqual(entry["average"], 10/22)
-        self.assertAlmostEqual(entry["fee"], 0.054)
-        self.assertAlmostEqual(position(entry,"UP")["net"], 11.946)
-        self.assertAlmostEqual(position(entry,"DOWN")["net"], -10.054)
+        self.assertIsNone(entry["fee"])
+        self.assertAlmostEqual(position(entry,"UP")["gross"],12)
+        self.assertAlmostEqual(position(entry,"DOWN")["gross"],-10)
         self.assertNotIn("net",position(entry,None))
         no_fee = simulate(dict(MARKET,taker_rate=None),"UP",T+6,BOOK)
         self.assertIsNone(position(no_fee,"DOWN")["net"])
@@ -35,11 +35,11 @@ class PaperTests(unittest.TestCase):
 
     @patch.dict("os.environ",LLM_PM_CAP_CENTS="45")
     def test_partial(self):
-        entry = simulate(MARKET,"DOWN",T+6,dict(BOOK,asset_id="down"))
+        entry = simulate(MARKET,"DOWN",T+6,dict(BOOK,side="DOWN"))
         self.assertEqual((entry["status"],entry["spent"],entry["shares"]),("partial",4,10))
 
     def test_reject(self):
-        for book in [None, dict(BOOK,condition="other"),dict(BOOK,asset_id="down"),
+        for book in [None, dict(BOOK,market_id="other"),dict(BOOK,side="DOWN"),
                      dict(BOOK,timestamp=T-1),dict(BOOK,fetched_at=T+3601),
                      dict(BOOK,fetched_at=T+19),dict(BOOK,asks=[]),dict(BOOK,bid=.4),
                      dict(BOOK,asks=[[.4,4.99]])]:
@@ -71,13 +71,13 @@ class PaperTests(unittest.TestCase):
         with TemporaryDirectory(dir=root) as tmp:
             path=Path(tmp)/"paper.db"
             db=open_store(path)
-            db.execute("INSERT INTO markets VALUES('slug','BTC-1H',?,?,?,NULL,'btc-v4.1',NULL)",
+            db.execute("INSERT INTO markets VALUES('predict.fun:slug','PREDICT-BTC-1H',?,?,?,NULL,'btc-v4.1',NULL)",
                        (T,T+3600,json.dumps(MARKET)))
-            db.execute("INSERT INTO predictions(slug,model,status) VALUES('slug','model','pending')")
+            db.execute("INSERT INTO predictions(slug,model,status) VALUES('predict.fun:slug','model','pending')")
             with ThreadPoolExecutor(1) as pool:
                 collect(db,submit(pool,[(MARKET,[])],["model"]),wait=True)
             db.close()
-            book.assert_called_once_with("up")
+            book.assert_called_once_with(MARKET,"UP")
             self.assertEqual(dashboard(path)["paper"][0]["active"],10)
             db=open_store(path)
             clock.return_value=T+3700
@@ -90,13 +90,13 @@ class PaperTests(unittest.TestCase):
                 report=dashboard(path)
             summary=report["paper"][0]
             self.assertEqual((summary["active"],summary["settled"]), (0,1))
-            self.assertAlmostEqual(summary["net"],11.946)
-            self.assertAlmostEqual(summary["cost"],10.054)
+            self.assertAlmostEqual(summary["gross"],12)
+            self.assertAlmostEqual(summary["cost"],10)
             with patch("nas.llm_store.dashboard",return_value=report):
                 html=app.test_client().get("/llm").get_data(as_text=True)
             self.assertIn("均价 45.45¢",html)
             self.assertIn("成交明细 · 2 档",html)
-            self.assertIn("+11.95",html)
+            self.assertIn("+12.00",html)
             self.assertIn("50¢ 基准盈亏",html)
             self.assertIn("+0.50",html)
             self.assertIn("FAK 买入试算",html)

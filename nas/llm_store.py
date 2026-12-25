@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from nas.llm_paper import position
+from nas import llm_predict_fun as pf
 from nas.llm_limits import OPEN_WINDOW_SECONDS
 from nas.llm_response import MAX_REASON_CHARS, historical_error
 
@@ -56,6 +57,7 @@ METRICS = """
 """
 
 
+PREDICT_MARKETS = "period IN ('PREDICT-BTC-1H','PREDICT-BTC-4H') AND slug LIKE 'predict.fun:%'"
 PAGE_SIZE = 12
 GROUPS = """SELECT slug, period, version, start, end, winner,
     count(*) attempts, sum(status='ok') valid,
@@ -76,7 +78,7 @@ def market_input(slug, path=DB):
         return None
     db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)
     try:
-        row = db.execute("SELECT prompt FROM markets WHERE slug=?", (slug,)).fetchone()
+        row = db.execute(f"SELECT prompt FROM markets WHERE {PREDICT_MARKETS} AND slug=?", (slug,)).fetchone()
         return shared_input(row[0]) if row else None
     finally:
         db.close()
@@ -120,7 +122,7 @@ def paper_summary(db, conditions, args):
     rows = db.execute(f"""
         SELECT period, version, model, winner, json_extract(quote,'$.paper') entry
         FROM predictions JOIN markets USING(slug)
-        WHERE {' AND '.join(conditions)} AND period IN ('BTC-1H','BTC-4H')
+        WHERE {' AND '.join(conditions)}
           AND status='ok' AND decision IN ('UP','DOWN') AND quote IS NOT NULL
         ORDER BY period,version,model""", args)
     for period, version, model, winner, raw in rows:
@@ -129,7 +131,7 @@ def paper_summary(db, conditions, args):
         entry = position(json.loads(raw), winner)
         group = groups.setdefault((period,version,model), dict(
             period=period, version=version, model=model, opened=0, rejected=0, partial=0,
-            settled=0, unknown=0, shares=0, spent=0, active=0, fees=0, net=0, cost=0))
+            settled=0, shares=0, spent=0, active=0, gross=0, cost=0))
         if entry["status"] == "rejected":
             group["rejected"] += 1
             continue
@@ -141,12 +143,8 @@ def paper_summary(db, conditions, args):
             group["active"] += entry["spent"]
             continue
         group["settled"] += 1
-        if entry["fee"] is None:
-            group["unknown"] += 1
-            continue
-        group["fees"] += entry["fee"]
-        group["net"] += entry["net"]
-        group["cost"] += entry["spent"] + entry["fee"]
+        group["gross"] += entry["gross"]
+        group["cost"] += entry["spent"]
     return list(groups.values())
 
 
@@ -156,7 +154,7 @@ def dashboard(path=DB, filters=None, *, section="full"):
     period = filters.get("period", "")
     days = filters.get("days", "")
     version = filters.get("version", "")
-    if period not in ("BTC-1H", "BTC-4H", "PREDICT-BTC-4H"):
+    if period not in pf.DURATIONS:
         period = ""
     if days not in ("1", "7", "30"):
         days = ""
@@ -177,10 +175,11 @@ def dashboard(path=DB, filters=None, *, section="full"):
         result["phase"] = beat["phase"] if beat else "等待心跳"
         if beat and time.time()-beat["updated"] > OPEN_WINDOW_SECONDS + 60:
             result["phase"] = "心跳超时"
-        result["versions"] = [r[0] for r in db.execute("SELECT DISTINCT version FROM markets ORDER BY version DESC")]
+        result["versions"] = [r[0] for r in db.execute(f"SELECT DISTINCT version FROM markets WHERE {PREDICT_MARKETS} ORDER BY version DESC")]
         result["models"] = [r[0] for r in db.execute(
-            "SELECT DISTINCT model FROM predictions WHERE model IS NOT NULL ORDER BY model COLLATE NOCASE")]
-        conditions = ["1"]
+            f"""SELECT DISTINCT model FROM predictions JOIN markets USING(slug)
+                WHERE {PREDICT_MARKETS} AND model IS NOT NULL ORDER BY model COLLATE NOCASE""")]
+        conditions = [PREDICT_MARKETS]
         args = []
         if period:
             conditions.append("period=?")
@@ -206,9 +205,9 @@ def dashboard(path=DB, filters=None, *, section="full"):
             result["regimes"] = db.execute(f"""
                 WITH records AS ({source} AND {selected}), ranked AS MATERIALIZED (
                     SELECT slug, json_extract(json_extract(prompt,'$[1].content'),
-                        CASE period WHEN 'BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
+                        CASE period WHEN 'PREDICT-BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
                                     ELSE '$.context.environment.4h.atr_ratio_percentile_30d' END) AS pct
-                    FROM markets WHERE version IN ('btc-v4','btc-v4.1') AND slug IN (SELECT slug FROM records)
+                    FROM markets WHERE version IN ('btc-v4','btc-v4.1','btc-v4.2') AND slug IN (SELECT slug FROM records)
                 )
                 SELECT model,period,version,CASE WHEN pct<25 THEN 0 WHEN pct<75 THEN 1 ELSE 2 END band,
                        {METRICS}

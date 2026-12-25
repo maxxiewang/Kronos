@@ -147,7 +147,7 @@ main{padding:8px 10px 20px}
 <option value="">全部模型</option>
 {% for name in models %}<option value="{{ name }}" {{ 'selected' if name==model }}>{{ name }}</option>{% endfor %}
 </select>
-{{ selector('period','预测周期',period,[('','全部周期'),('BTC-1H','Polymarket · BTC 1H'),('BTC-4H','Polymarket · BTC 4H'),('PREDICT-BTC-4H','Predict.fun · BTC 4H')]) }}
+{{ selector('period','预测周期',period,[('','全部周期'),('PREDICT-BTC-1H','Predict.fun · BTC 1H'),('PREDICT-BTC-4H','Predict.fun · BTC 4H')]) }}
 {{ selector('days','开盘时间',days,[('','全部时间'),('1','近 24 小时'),('7','近 7 天'),('30','近 30 天')]) }}
 <select name="version" aria-label="输入版本" onchange="this.form.submit()">
 <option value="">所有版本</option>{% for v in versions %}<option {{ 'selected' if v==version }}>{{ v }}</option>{% endfor %}
@@ -194,7 +194,6 @@ main{padding:8px 10px 20px}
 <div class="panel games">
 {% for g in games %}
 {% set info=g.info %}
-{% set pf=g.period=="PREDICT-BTC-4H" %}
 {% set shown=g.models|selectattr('model','equalto',model)|list if model else g.models %}
 {% set votes=g.models|selectattr('status','equalto','ok')|map(attribute='decision')|list %}
 {% set unanimous=g.models|length==3 and votes in (['UP']*3, ['DOWN']*3) %}
@@ -202,7 +201,7 @@ main{padding:8px 10px 20px}
 {% set href, hint=predict_link(g) %}
 <details>
 <summary><span class="turn-grid" style="--n:{{ shown|length }}">
-<span><span class="market-name">{{ label(g.period) }}</span><span class="compact-period">BTC {{ '1H' if g.period=='BTC-1H' else '4H' }}</span>
+<span><span class="market-name">{{ label(g.period) }}</span><span class="compact-period">BTC {{ '1H' if g.period=='PREDICT-BTC-1H' else '4H' }}</span>
 <a class="market-link" target="_blank" rel="noopener noreferrer" href="{{ href }}" aria-label="{{ hint }}" title="{{ hint }}">
 <img src="{{ url_for('static',filename='predict-fun.png') }}" width="16" height="16" alt="">
 </a>
@@ -235,7 +234,7 @@ main{padding:8px 10px 20px}
 {% else %}
 <div class="rowline"><strong class="accent">{{ '已结算' if g.winner else '持仓中' }} · {{ side[e.side] }} {{ '%.2f'|format(e.shares) }} 份</strong>
 <b>均价 {{ '%.2f¢'|format(100*e.average) }}</b></div>
-<div>{{ '部分成交' if e.status=='partial' else '模拟买入' }} ${{ '%.4f'|format(e.spent) }} · 估算费 {{ '$%.5f'|format(e.fee) if e.fee is not none else '未知' }}</div>
+<div>{{ '部分成交' if e.status=='partial' else '模拟买入' }} ${{ '%.4f'|format(e.spent) }} · 未扣费</div>
 {% if g.winner %}
 <div>兑付 ${{ '%.2f'|format(e.payout) }} · {{ '净盈亏' if e.net is not none else '毛盈亏' }} ($) {{ money(e.net if e.net is not none else e.gross) }}</div>
 {% endif %}
@@ -258,8 +257,8 @@ main{padding:8px 10px 20px}
 </div>
 <details><summary>市场规则与结算来源</summary>
 <p>{{ info.rules or '未保存该场规则，请查看平台原场次。' }}</p>
-<p class="notes">来源　{{ info.resolution_source or '—' }}<br>{% if pf %}Market ID　{{ info.market_id }}{% else %}Condition ID　{{ info.condition or '—' }}{% endif %}<br>{{ g.slug }}</p></details>
-{% if g.has_input or g.input %}<details data-source="{{ url_for('llm_input',slug=g.slug) }}"><summary>同场共享输入 · 行情与指标</summary>{% if g.period!='BTC-1H' %}<p class="notes">最后一根 4H K 线　{{ moment(g.start-14400) }} 至 {{ moment(g.start) }}（不含本场）</p>{% endif %}<pre data-output></pre></details>{% endif %}
+<p class="notes">来源　{{ info.resolution_source or '—' }}<br>Market ID　{{ info.market_id or '—' }}<br>{{ g.slug }}</p></details>
+{% if g.has_input or g.input %}<details data-source="{{ url_for('llm_input',slug=g.slug) }}"><summary>同场共享输入 · 行情与指标</summary>{% if g.period!='PREDICT-BTC-1H' %}<p class="notes">最后一根 4H K 线　{{ moment(g.start-14400) }} 至 {{ moment(g.start) }}（不含本场）</p>{% endif %}<pre data-output></pre></details>{% endif %}
 </details>
 </div>
 {% else %}<div class="panel muted">当前筛选范围内暂无预测场次。</div>{% endfor %}
@@ -271,33 +270,28 @@ main{padding:8px 10px 20px}
 {% endfor %}
 </div>
 <details class="panel guide">
-<summary>两家市场怎么判涨跌？　模型出手和模拟盈亏怎么算？</summary>
-<p>Polymarket BTC 1H / 4H 场次比较 Chainlink BTC/USD 的起止 60 秒时间加权均价（TWAP）。终值 ≥ 起始值判涨，低于起始值判跌。具体以每场规则原文为准。Binance 永续 K 线仅供模型分析。</p>
-<p>Polymarket 按场次核对 condition ID。仅在市场关闭且涨跌两侧兑付为 1 / 0 或 0 / 1 时确认结果。到期未确认的继续等待。参考价缺失时不自行补价或判胜负。</p>
-<p>Predict.fun BTC 4H 按 UTC 00、04、08、12、16、20 时开盘，比较 Atlas BTC/USDT 起止价，持平判涨。按市场 ID 和平台公布的胜方结算。两家各自从开盘点向前聚合行情，独立统计。Predict.fun 盘口需要单独的 API 密钥。</p>
-<p>各模型独立出手，不使用 Kronos 投票或 Q20 门槛。Polymarket 在模型出手后抓取对应方向的 CLOB 卖盘，由低到高模拟买入。数量向下取整至 0.01 份，余款取消，低于最小单量不建仓。每个模型独立模拟，持有到官方结算。模型表现表沿用全部场次每次出手按 50¢ 买 1 份的基准，独立于盘口模拟。</p>
-<p>模型返回时间不同，卖盘快照也不同。上方 FAK 试算按各自快照逐档买入，余款取消，仅用于查看价格和深度影响。Polymarket 持仓按场次费率逐档估算手续费，另计于买入金额之外。上方手动试算不含费用，不改变持仓。均未模拟真实撮合延迟，不实际下单。</p>
+<summary>Predict.fun 如何结算？　模型出手和模拟盈亏怎么算？</summary>
+<p>BTC 1H 按 Binance 现货 BTC/USDT 对应小时线的开盘价和收盘价判定。BTC 4H 按 UTC 00、04、08、12、16、20 时开盘，主要依据 Atlas BTC/USDT 起止价。两者均为持平判涨。</p>
+<p>只认 Predict.fun 对应市场公布的胜方。到期未确认的继续等待。Binance 永续 K 线只供模型分析。模型表现按每次 50¢ 买入 1 份计算基准盈亏。</p>
+<p>配置行情密钥后，各模型出手时单独记录当时盘口，按价格从低到高模拟买入，余款取消。手动 FAK 试算不改变持仓。模拟不含手续费和真实撮合延迟，未提供最小单量时无法核验该限制。</p>
 </details>
 <h2>模型表现</h2>
 {{ results(stats) }}
 <p class="notes">括号为命中数 / 已结算样本数。共同出手只比较筛选范围内同周期、同版本的全部模型均出手的场次。出手率和平均耗时按有效回答计算。放弃只核对方向倾向，异常单列。</p>
-{% if period!='PREDICT-BTC-4H' %}
-<h2>Polymarket · 模拟持仓</h2>
+<h2>Predict.fun · 模拟持仓</h2>
 <div class="panel table"><table><thead><tr>
 <th>模型</th><th>周期 / 版本</th><th>持仓 / 已结算</th><th>部分成交 / 未成交</th>
-<th>加权买价</th><th>在仓本金 ($)</th><th>结算成本 ($)</th><th>估算费用 ($)</th><th>已实现净盈亏 ($)</th><th>净收益率</th>
+<th>加权买价</th><th>在仓本金 ($)</th><th>结算本金 ($)</th><th>已实现毛盈亏 ($)</th><th>毛收益率</th>
 </tr></thead><tbody>
 {% for s in paper %}
-<tr><td>{{ s.model }}</td><td>{{ s.period }}<br><small>{{ s.version }}</small></td>
+<tr><td>{{ s.model }}</td><td>{{ label(s.period) }}<br><small>{{ s.version }}</small></td>
 <td>{{ s.opened-s.settled }} / {{ s.settled }}</td><td>{{ s.partial }} / {{ s.rejected }}</td>
 <td>{{ '%.2f¢'|format(100*s.spent/s.shares) if s.shares else '—' }}</td><td>{{ '%.2f'|format(s.active) }}</td>
 <td>{{ '%.2f'|format(s.cost) if s.cost else '—' }}</td>
-<td>{{ '%.5f'|format(s.fees) if s.cost else '—' }}{% if s.unknown %}<br><small>{{ s.unknown }} 笔费率未知</small>{% endif %}</td>
-<td>{{ money(s.net) if s.cost else '—' }}</td><td>{{ '%+.2f%%'|format(100*s.net/s.cost) if s.cost else '—' }}</td></tr>
-{% else %}<tr><td colspan="10" class="muted">等待首次盘口模拟。旧记录不回填。</td></tr>{% endfor %}
+<td>{{ money(s.gross) if s.cost else '—' }}</td><td>{{ '%+.2f%%'|format(100*s.gross/s.cost) if s.cost else '—' }}</td></tr>
+{% else %}<tr><td colspan="9" class="muted">暂无盘口模拟。请确认预测服务已配置 Predict.fun 行情密钥。旧记录不回填。</td></tr>{% endfor %}
 </tbody></table></div>
-<p class="notes">加权买价含全部成交。结算成本包含手续费，净收益率按已实现净盈亏除以结算成本计算。费率未知的场次仅展示毛盈亏。未成交只统计方向表现。</p>
-{% endif %}
+<p class="notes">加权买价含全部模拟成交。毛收益率按已实现毛盈亏除以已结算本金计算，未扣手续费。未成交只统计方向表现。</p>
 {% if stats %}
 <details class="guide panel" data-source="{{ url_for('llm_regimes',model=model,period=period,version=version,days=days) }}">
 <summary>不同波动率下的表现</summary>

@@ -2,13 +2,13 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-import json
+import os
 
 import numpy as np
 import pandas as pd
 import requests
 
-from nas import dashboard
+from nas import dashboard, llm_predict_fun as pf
 from nas.feeds import Feeds,BINANCE,BINANCE_FALLBACK
 from nas.inference import opening_features
 from nas.storage import Store
@@ -16,8 +16,9 @@ from nas.strategies import STRATEGIES,entry_reason
 from nas.worker import Worker
 
 BASE=1800000000//14400*14400
-OPEN=BASE+3600  # The 4H market starts in an offset UTC hour.
-MARKETS={key:dict(slug=f"btc-updown-{strategy.interval}-{OPEN}",asset="BTC",strategy=key,
+OPEN=BASE
+MARKETS={key:dict(slug="predict.fun:"+pf.event_slug(OPEN,"PREDICT-"+key),asset="BTC",strategy=key,
+                  event_slug=pf.event_slug(OPEN,"PREDICT-"+key),market_id="42",
                   start=OPEN,end=OPEN+strategy.hours*3600,condition=key,
                   tokens={"Up":"up","Down":"down"},closed=False)
          for key,strategy in STRATEGIES.items()}
@@ -32,7 +33,7 @@ class TestFeeds:
         market=MARKETS[key]
         return market.copy() if market["start"]<=now<market["end"] else None
 
-    def book(self,token):
+    def book(self,market,decision):
         return {"bid":.49,"ask":.51}
 
     def result(self,round_):
@@ -78,19 +79,11 @@ def test_binance_pagination():
 def test_market_windows():
     feeds=Feeds()
     for key,market in MARKETS.items():
-        start=pd.Timestamp(market["start"],unit="s",tz="UTC").isoformat()
-        end=pd.Timestamp(market["end"],unit="s",tz="UTC").isoformat()
-        raw=dict(slug=market["slug"],eventStartTime=start,endDate=end,conditionId=key,closed=False,
-                 outcomes=json.dumps(["Up","Down"]),clobTokenIds=json.dumps(["up","down"]))
-        response={"events":[dict(startTime=start,endDate=end,markets=[raw])]}
-        with patch.object(feeds,"get",return_value=response):
+        with patch.object(pf, "fetch_round", return_value=(market,True,None)) as fetch:
             found=feeds.current_market(key,OPEN+10)
+            fetch.assert_called_once_with(feeds.session,OPEN,"PREDICT-"+key)
             assert found["start"]==OPEN and found["end"]==market["end"] and found["strategy"]==key
-        if key=="BTC-1H":
-            raw["slug"]="bitcoin-up-or-down-example-et"
-            assert feeds.market_data(raw,key)["start"]==OPEN
-            raw["eventStartTime"]=None
-            assert feeds.market_data(raw,key,dict(startTime=start,endDate=end))["start"]==OPEN
+            assert found["slug"].startswith("predict.fun:")
 
 
 def test_features_and_gate():
@@ -125,10 +118,12 @@ def main():
     with TemporaryDirectory(dir=directory) as temporary:
         store=Store(Path(temporary)/"skipped.sqlite3")
         worker=Worker(store,TestFeeds(),TestModels(),SEEDS)
-        raw=dict(timestamp=str(OPEN*1000),min_order_size="5",bids=[],
-                 asks=[dict(price=".55",size="8"),dict(price=".51",size="2")])
+        raw=dict(updateTimestampMs=OPEN*1000,marketId=42,bids=[],asks=[[.55,8],[.51,2]])
         feeds=Feeds()
-        with patch.object(feeds,"get",return_value=raw), patch.object(worker.feeds,"book",side_effect=feeds.book) as book, patch("nas.worker.entry_reason",return_value="models_disagree"):
+        with patch.dict(os.environ,PREDICT_FUN_API_KEY="test"), patch.object(feeds.session,"get") as get, \
+                patch.object(worker.feeds,"book",side_effect=feeds.book) as book, \
+                patch("nas.worker.entry_reason",return_value="models_disagree"):
+            get.return_value.json.return_value = dict(success=True,data=raw)
             tick(worker,OPEN+10)
             assert book.call_count==2
         for key,market in MARKETS.items():
@@ -141,7 +136,7 @@ def main():
         path=Path(temporary)/"test.sqlite3"
         store=Store(path)
         # A previous BTC 4H record must not block or inflate the new strategy.
-        legacy={k:v for k,v in MARKETS["BTC-4H"].items() if k!="strategy"}
+        legacy=dict(MARKETS["BTC-4H"],slug="btc-updown-4h-"+str(OPEN))
         store.save_round({**legacy,"state":"entered","entered":True,"entry_price":.5})
         worker=Worker(store,TestFeeds(),TestModels(),SEEDS)
         tick(worker,OPEN+10)
@@ -160,7 +155,7 @@ def main():
         tick(worker,OPEN+14410)
         four=store.round(MARKETS["BTC-4H"]["slug"],"BTC-4H")
         assert four["done"] and four["pnl"]==-.5
-        assert len(store.open_rounds())==1 and store.open_rounds()[0].get("strategy") is None
+        assert len(store.open_rounds())==1 and store.open_rounds()[0]["slug"]==legacy["slug"]
         dashboard.DB_PATH=path
         client=dashboard.app.test_client()
         assert client.get("/status").status_code==200 and client.get("/health").status_code==200

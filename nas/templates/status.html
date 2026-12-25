@@ -193,7 +193,7 @@ dialog::backdrop{background:#060c16aa}
 {% block nav_actions %}{% endblock %}
 </nav>
 {% block content %}
-<header><div><h1>Kronos · BTC 1H / 4H 预测</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Polymarket 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
+<header><div><h1>Kronos · BTC 1H / 4H 预测</h1><div class="muted">Binance 永续 → 三模型投票、Q20、预测幅度 → Predict.fun 官方结算</div></div><div class="header-actions"><div id="updated" class="muted"></div><button id="theme-toggle" class="theme-toggle" type="button"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-label">白天模式</span></button></div></header>
 <section class="summary">
 <div class="panel"><small>后台状态</small><div class="metric" id="worker">连接中</div><div class="muted" id="heartbeat"></div></div>
 <div class="panel"><small>1H 命中率 · 固定幅度 0.20%</small><div class="metric" id="accuracy1">—</div><div class="muted" id="entries1">入场 / 结算 —</div></div>
@@ -213,7 +213,7 @@ dialog::backdrop{background:#060c16aa}
 <p><b>Q20 看偏弱的路径。</b> 将 90 条路径的开收盘对数收益按信号方向调整正负，除以过去 24 小时同周期对数收益的均方根，再取第 20 百分位。越高表示靠后的一组走势也更支持该方向。例如 −0.15 能通过 −0.25 的门槛。这里的单位是近期波动的倍数。</p>
 <p><b>幅度看相对上一根收盘价的变化。</b> 对每条路径计算（预测收盘价 ÷ 上一根实际收盘价 − 1）× 100%，看跌时反转符号，再取全部路径的中位数。看跌时从 100 降到 99.7，方向幅度是 +0.30%。负值表示中位走势与信号相反。</p>
 <p><b>每 30 天更新筛选门槛。</b> 用此前 60 天的 Binance K 线方向校准票数与 Q20。1H 共 1,440 场，幅度固定 0.20%。4H 共 360 场，进一步在入场 18 至 36 场的候选中优先选 Wilson 95% 区间下限最高的幅度，无合格门槛时暂停入场。下限反映样本量带来的不确定性。</p>
-<p>校准只更新筛选规则，模型权重保持不变。校准命中率用于选参数，页面累计命中率只算已入场且经 Polymarket 官方结算的记录。两者样本和结果来源不同。</p>
+<p>校准只更新筛选规则，模型权重保持不变。校准命中率用于选参数，页面累计命中率只算已入场且经 Predict.fun 官方结算的记录。两者样本和结果来源不同。</p>
 </details></details>
 <header><h2>当前场次及入场信号</h2><span class="muted">每 5 秒更新 · 浏览器本地时间</span></header>
 <div class="fak">

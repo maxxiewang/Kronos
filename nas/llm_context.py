@@ -1,11 +1,10 @@
 """BTC perpetual features. Every series ends at the requested market opening boundary."""
-import logging
 import math
 
 import numpy as np
 import pandas as pd
 
-from nas.feeds import BINANCE, BINANCE_FALLBACK, GAMMA, Feeds
+from nas.feeds import BINANCE, BINANCE_FALLBACK, Feeds
 
 COUNTS = {"5m": 12, "15m": 16, "1h": 24, "4h": 18}
 
@@ -92,58 +91,7 @@ def build(frames, oi, funding):
     return result
 
 
-def event_details(event):
-    details = {}
-    metadata = event.get("eventMetadata") or {}
-    if isinstance(metadata, dict):
-        for key in ("priceToBeat", "finalPrice"):
-            try:
-                price = float(metadata.get(key))
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(price) and price > 0:
-                details[key] = price
-    if event.get("description"):
-        details["rules"] = event["description"]
-    return details
-
-
 class MarketFeeds(Feeds):
-    @staticmethod
-    def parse_book(raw):
-        return dict(Feeds.parse_book(raw), condition=raw.get("market"), asset_id=raw.get("asset_id"),
-                    book_hash=raw.get("hash"))
-
-    def market_data(self, raw, strategy_key, event=None):
-        market = super().market_data(raw, strategy_key, event)
-        market.update(event_details(event or raw))
-        schedule = raw.get("feeSchedule") or {}
-        rate = schedule.get("rate") if isinstance(schedule, dict) else None
-        if raw.get("feesEnabled") is False:
-            market["taker_rate"] = 0
-        elif type(rate) in (int, float) and 0 <= rate <= 1 and schedule.get("exponent") == 1:
-            market["taker_rate"] = rate
-        if raw.get("description"):
-            market["rules"] = raw["description"]
-        return market
-
-    def result(self, market):
-        answer = super().result(market)
-        if answer:
-            # Only enrich the audit record. A metadata outage must not veto a payout.
-            slug = market.get("event_slug") or market["slug"]
-            try:
-                event = self.get(f"{GAMMA}/events/slug/{slug}")
-                if event["slug"] == slug and any(
-                    m.get("conditionId") == market["condition"] and m["slug"] == market["slug"]
-                    for m in event["markets"]
-                ):
-                    for key, value in event_details(event).items():
-                        market.setdefault(key, value)
-            except Exception as exc:
-                logging.warning("event details %s: %s", slug, type(exc).__name__)
-        return answer
-
     def futures(self, path, **params):
         for host in dict.fromkeys((self.binance_host, BINANCE, BINANCE_FALLBACK)):
             try:
@@ -168,7 +116,7 @@ class MarketFeeds(Feeds):
         return frame
 
     def context(self, end):
-        # Aggregate 4h backwards from this actual opening, including shifted ET sessions.
+        # Aggregate 4h backwards from the Predict.fun opening boundary.
         hourly = pd.concat([self.bars("1h", end-720*3600, 720), self.bars("1h", end, 720)])
         four = hourly.groupby(pd.RangeIndex(len(hourly)) // 4).agg(
             dict(open="first", high="max", low="min", close="last", volume="sum"))

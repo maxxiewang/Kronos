@@ -1,4 +1,4 @@
-"""Run the two BTC entry strategies as independent paper positions on Polymarket."""
+"""Run the two BTC entry strategies as independent paper positions on Predict.fun."""
 import json
 import logging
 import os
@@ -136,7 +136,7 @@ class Worker:
             round_["entry_price"]=.5
         # Snapshot the predicted outcome even when the strategy skips.
         try:
-            round_["entry_book"]=self.feeds.book(round_["tokens"][signal["direction"]])
+            round_["entry_book"]=self.feeds.book(round_,signal["direction"].upper())
         except Exception as error:
             round_["entry_book_error"]=str(error)
         self.store.save_round(round_)

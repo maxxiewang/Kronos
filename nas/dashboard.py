@@ -17,19 +17,9 @@ REPORTS_VERSION = hashlib.sha256((Path(app.static_folder) / "reports.js").read_b
 
 @app.template_global()
 def predict_link(game):
-    start = game["start"]
-    if game["period"] == "BTC-1H":
-        from nas.predict_live import slug_for
-        slug = slug_for(start)
-        title = "打开 Predict.fun BTC 1H"
-    else:
-        offset = start % 14400
-        slug = game["info"].get("event_slug") if game["period"] == "PREDICT-BTC-4H" else None
-        slug = slug or f"btc-updown-4h-{start-offset}"
-        title = "打开 Predict.fun BTC 4H"
-        if offset:
-            title += f"（比本场早 {offset//3600} 小时开盘）"
-    return "https://predict.fun/market/" + slug, title
+    period = game["period"]
+    slug = game["info"].get("event_slug") or game["slug"].removeprefix("predict.fun:")
+    return "https://predict.fun/market/" + slug, "打开 Predict.fun BTC " + period[-2:]
 
 
 def compact(row):
@@ -54,6 +44,7 @@ def snapshot():
         for key in KEYS:
             rounds.extend(compact(row) for row in connection.execute("""
                 SELECT payload FROM rounds WHERE json_extract(payload,'$.strategy')=?
+                AND json_extract(payload,'$.slug') LIKE 'predict.fun:%'
                 ORDER BY start DESC LIMIT 100
             """,(key,)))
         rounds.sort(key=lambda row:row["start"],reverse=True)
@@ -64,6 +55,7 @@ def snapshot():
               SUM(CASE WHEN json_extract(payload,'$.entered') AND done AND json_extract(payload,'$.hit') THEN 1 ELSE 0 END) AS hits,
               COALESCE(SUM(json_extract(payload,'$.pnl')),0) AS pnl
             FROM rounds WHERE json_extract(payload,'$.strategy') IN (?,?)
+              AND json_extract(payload,'$.slug') LIKE 'predict.fun:%'
             GROUP BY strategy ORDER BY strategy
         """,KEYS)]
     by_key={row["strategy"]:row for row in stats}

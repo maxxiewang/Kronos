@@ -53,6 +53,7 @@ class Store:
         query="SELECT payload FROM rounds WHERE done=0"
         if strategies:
             placeholders=','.join('?' for _ in strategies)
-            query+=f" AND json_extract(payload,'$.strategy') IN ({placeholders})"
+            query+=f""" AND json_extract(payload,'$.strategy') IN ({placeholders})
+                       AND json_extract(payload,'$.slug') LIKE 'predict.fun:%'"""
         return [json.loads(row["payload"]) for row in self.connection.execute(
             query+" ORDER BY end",tuple(strategies or ()))]

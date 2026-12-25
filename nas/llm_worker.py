@@ -112,39 +112,31 @@ def predict(model, messages, market):
     if received >= deadline:
         status = "late"
     if status == "ok" and decision != "SKIP":
-        is_predict = market.get("strategy") == pf.PERIOD
         book = None
         try:
-            client = public_feeds()
-            if is_predict:
-                book = pf.book(client.session, market, decision)
-            else:
-                book = client.book(market["tokens"][decision.title()])
+            book = public_feeds().book(market, decision)
         except Exception as exc:
             logging.warning("quote unavailable: %s", type(exc).__name__)
-        if not is_predict:
+        if book is not None:
             try:
                 entry = llm_paper.simulate(market, decision, received, book)
             except Exception as exc:
                 logging.warning("paper entry unavailable: %s", type(exc).__name__)
                 entry = dict(status="rejected", reason="模拟配置或盘口异常")
-            book = dict(book or {}, paper=entry)
-        if book is not None:
             try:
-                quote = encode(book)
+                quote = encode(dict(book, paper=entry))
             except (TypeError, ValueError):
                 logging.warning("invalid quote data")
     return status, decision, confidence, reason, received, round(received-start, 2), quote, response, bias
 
 
-def reserve(db, market, snapshot, models):
+def reserve(db, market, messages, models, version=VERSION):
     slug = market["slug"]
-    messages = messages_for(market, snapshot)
     # Commit reservations before any network call. A restart never resends a paid request.
     with db:
         inserted = db.execute("INSERT OR IGNORE INTO markets VALUES(?,?,?,?,?,?,?,NULL)",
                               (slug, market["strategy"], market["start"], market["end"],
-                               encode(market), encode(messages), VERSION))
+                               encode(market), encode(messages), version))
         if not inserted.rowcount:
             return
         db.executemany("INSERT INTO predictions(slug,model,status) VALUES(?,?,'pending')",
@@ -174,15 +166,18 @@ def collect(db, jobs, *, wait=False):
 
 
 def settle(db, feeds, now):
-    rows = db.execute("SELECT * FROM markets WHERE winner IS NULL AND end<=? ORDER BY end DESC", (now,))
+    rows = db.execute("""SELECT * FROM markets WHERE winner IS NULL AND end<=?
+                       AND period IN (?,?) AND slug LIKE 'predict.fun:%' ORDER BY end DESC""",
+                      (now, pf.HOUR, pf.PERIOD))
     for row in rows.fetchall():
         if int(time.time()) // 3600 > now // 3600:
             break
         try:
             market = json.loads(row["market"])
-            if market["strategy"] != row["period"] or market["slug"] != row["slug"]:
+            if (market["strategy"] != row["period"] or market["slug"] != row["slug"]
+                    or market["start"] != row["start"] or market["end"] != row["end"]):
                 raise ValueError("Stored market identity mismatch")
-            answer = pf.result(feeds.session, market) if row["period"] == pf.PERIOD else feeds.result(market)
+            answer = feeds.result(market)
             if answer:
                 with db:
                     market.update(closed=True, resolved_at=answer[1])
@@ -192,57 +187,36 @@ def settle(db, feeds, now):
             logging.warning("settlement %s: %s", row["slug"], type(exc).__name__)
 
 
-def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=False):
+def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=True):
     if now % 3600 >= OPEN_WINDOW_SECONDS:
         return
     opening = now // 3600 * 3600
-    markets = []
     failed = []
-    for period in ("BTC-1H", "BTC-4H"):
+    snapshot = None
+    for period, duration in pf.DURATIONS.items():
+        if opening % duration or (period == pf.PERIOD and not predict_fun):
+            continue
         if db.execute("SELECT 1 FROM markets WHERE start=? AND period=?", (opening, period)).fetchone():
             continue
         try:
-            market = feeds.current_market(period, now)
-        except Exception:
-            failed.append(period)
-            logging.exception("discovery %s", period)
-            continue
-        if market and market["start"] == opening:
-            if market["strategy"] != period:
-                failed.append(period)
-                continue
-            markets.append(market)
-    snapshot = None
-
-    def dispatch(rounds):
-        nonlocal snapshot
-        batches = []
-        for market in rounds:
-            if snapshot is None:
-                snapshot = feeds.context(opening)
-            messages = reserve(db, market, snapshot, models)
-            if messages:
-                batches.append((market, messages))
-        if pool is None:
-            with ThreadPoolExecutor(max_workers=3 * MAX_MODELS) as offline_pool:
-                collect(db, submit(offline_pool, batches, models), wait=True)
-        else:
-            jobs.update(submit(pool, batches, models))
-
-    # Dispatch existing markets before any optional venue I/O. This snapshot is
-    # local to one opening only. Even at a shared boundary each task is rebuilt.
-    if markets:
-        dispatch(markets)
-    if (predict_fun and opening % pf.INTERVAL == 0 and not db.execute(
-            "SELECT 1 FROM markets WHERE start=? AND period=?", (opening, pf.PERIOD)).fetchone()):
-        try:
-            market, active, _ = pf.fetch_round(feeds.session, opening)
-            if not active or market["start"] != opening or market["strategy"] != pf.PERIOD:
+            market = feeds.current_market(period, opening)
+            if not market or market["start"] != opening or market["strategy"] != period:
                 raise ValueError("Predict.fun round not active")
-            dispatch([market])
         except Exception as exc:
-            failed.append(pf.PERIOD)
-            logging.warning("discovery %s: %s", pf.PERIOD, type(exc).__name__)
+            failed.append(period)
+            logging.warning("discovery %s: %s", period, type(exc).__name__)
+            continue
+        # The two tasks may share inputs only at exactly the same boundary.
+        if snapshot is None:
+            snapshot = feeds.context(opening)
+        messages = reserve(db, market, messages_for(market, snapshot), models)
+        if messages:
+            batch = [(market, messages)]
+            if pool is None:
+                with ThreadPoolExecutor(max_workers=MAX_MODELS) as offline_pool:
+                    collect(db, submit(offline_pool, batch, models), wait=True)
+            else:
+                jobs.update(submit(pool, batch, models))
     if failed:
         return "未能获取市场 · " + ", ".join(failed)
 
@@ -256,11 +230,16 @@ def public_feeds():
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     models = configured_models()
+    logging.info("Predict.fun BTC 1H%s · %s · depth=%s",
+                    " / 4H" if os.getenv("PREDICT_FUN_4H","1") == "1" else "", VERSION,
+                    "enabled" if os.getenv("PREDICT_FUN_API_KEY","").strip() else "disabled")
     db, feeds = open_store(), public_feeds()
     with db:
-        db.execute("UPDATE predictions SET status='interrupted' WHERE status='pending'")
-    with ThreadPoolExecutor(max_workers=3 * MAX_MODELS) as pool:
+        db.execute("""UPDATE predictions SET status='interrupted' WHERE status='pending'
+                      AND slug LIKE 'predict.fun:%'""")
+    with ThreadPoolExecutor(max_workers=2 * MAX_MODELS) as pool:
         run_loop(db, feeds, models, pool)
 
 

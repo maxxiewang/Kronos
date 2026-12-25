@@ -1,6 +1,7 @@
 """Replay the BTC opening input pipeline, UTC 2026-08-15 through 2026-08-21.
 Only public data downloads are allowed. Model calls are intercepted in memory.
 """
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import gzip
 import json
@@ -13,9 +14,11 @@ import pandas as pd
 import requests
 
 from nas.llm_context import MarketFeeds
-from nas.llm_input import VERSION
+from nas.llm_input import OBJECTIVE, INSTRUCTIONS, validated_task
 from nas.llm_store import encode, open_store
-from nas.llm_worker import tick, settle
+from nas.llm_worker import reserve, collect, submit
+
+VERSION = "btc-v4.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data/raw/binance/um"
@@ -101,11 +104,27 @@ def gateway(url, *, json, **kwargs):
 def replay(db, feeds):
     with patch.dict("os.environ", LLM_BASE_URL="https://offline.invalid/v1", LLM_API_KEY="offline", LLM_MODELS="offline"), \
             patch("nas.llm_worker.requests.post", side_effect=gateway) as post:
-        for now in range(BEGIN, END, 3600):
-            with patch("nas.llm_worker.time.time", return_value=now+5):
-                tick(db, feeds, ["offline"], now)
-        with patch("nas.llm_worker.time.time", return_value=END+14400):
-            settle(db, feeds, END+14400)
+        # Reproduce the archived v4.1 dataset without sending its venue
+        # or labels through the Predict.fun scheduler and settlement path.
+        system = OBJECTIVE + "以 Polymarket 官方规则结算。" + INSTRUCTIONS
+        with ThreadPoolExecutor(2) as pool:
+            for now in range(BEGIN, END, 3600):
+                snapshot = feeds.context(now)
+                batch = []
+                for period, duration in (("BTC-1H",3600), ("BTC-4H",14400)):
+                    market = feeds.current_market(period,now)
+                    if not market:
+                        continue
+                    task = validated_task(market,snapshot,duration)
+                    messages = [dict(role="system",content=system),
+                                dict(role="user",content=encode(dict(task=task,context=snapshot)))]
+                    if reserve(db,market,messages,["offline"],VERSION):
+                        batch.append((market,messages))
+                with patch("nas.llm_worker.time.time", return_value=now+5):
+                    collect(db,submit(pool,batch,["offline"]),wait=True)
+        with db:
+            db.executemany("UPDATE markets SET winner=? WHERE slug=?",
+                           [(winner.upper(),slug) for slug,winner in feeds.labels.items()])
         if post.call_count != len(feeds.markets):
             raise ValueError("unexpected model request count")
     records = []

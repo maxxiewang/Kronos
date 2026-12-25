@@ -2,7 +2,7 @@
 {% if n %}{{ '%.1f%%'|format(100*hits/n) }} <small>({{ hits }}/{{ n }})</small>{% else %}—{% endif %}
 {%- endmacro %}
 {% macro money(x) %}<b class="{{ 'positive' if x>0 else 'negative' if x<0 }}">{{ '%+.2f'|format(x) }}</b>{% endmacro %}
-{% macro label(period) %}{{ 'Predict.fun · BTC 4H' if period=='PREDICT-BTC-4H' else 'Polymarket · ' ~ period }}{% endmacro %}
+{% macro label(period) %}{{ 'Predict.fun · BTC ' ~ period[-2:] }}{% endmacro %}
 {% macro results(rows, band=false) %}
 <div class="panel table"><table>
 <thead><tr><th>模型</th><th>周期 / 版本</th><th>出手命中率</th>

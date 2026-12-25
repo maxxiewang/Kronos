@@ -6,12 +6,13 @@ import unittest
 from unittest.mock import patch, Mock
 
 from nas.dashboard import app
+from nas import llm_predict_fun as pf
 from nas.llm_context import MarketFeeds, FIELDS, indicators, latest_cross, rising_lows
 from nas.llm_input import messages_for
 from nas.llm_store import dashboard, market_input, open_store
 from nas.llm_worker import collect, configured_models, tick, settle, validate, predict
 
-NOW = int(time.time()) // 3600 * 3600
+NOW = int(time.time()) // 14400 * 14400
 
 
 class Fixture(MarketFeeds):
@@ -26,8 +27,10 @@ class Fixture(MarketFeeds):
                 for i in reversed(range(params["limit"]))]
 
     def current_market(self, period, now):
-        return dict(slug=period, start=NOW, end=NOW+int(period[-2])*3600,
-                    strategy=period, resolution_source="fixture", tokens={"Up":"yes", "Down":"no"})
+        slug = pf.event_slug(now, period)
+        return dict(slug="predict.fun:"+slug, start=now, end=now+pf.DURATIONS[period],
+                    event_slug=slug, market_id=str(pf.DURATIONS[period]),
+                    strategy=period, resolution_source=pf.SOURCES[period], tokens={"Up":"yes", "Down":"no"})
 
     def result(self, market):
         return "Up", NOW+15000
@@ -46,7 +49,7 @@ class ServiceTests(unittest.TestCase):
         with patch.dict("os.environ", DASHSCOPE_API_KEY="a-key"):
             models = configured_models()
             self.assertEqual(len(models), 4)
-            market = Fixture().current_market("BTC-1H", NOW)
+            market = Fixture().current_market("PREDICT-BTC-1H", NOW)
             messages = messages_for(market, Fixture().context(NOW))
             content = json.dumps(dict(bias="DOWN", decision="SKIP", confidence=None, reason="冲突"), ensure_ascii=False)
             events = [
@@ -84,7 +87,7 @@ class ServiceTests(unittest.TestCase):
     @patch("nas.llm_worker.time.time", return_value=NOW+5)
     @patch("nas.llm_worker.requests.post")
     def test_ccapi(self, post, clock):
-        market = Fixture().current_market("BTC-1H", NOW)
+        market = Fixture().current_market("PREDICT-BTC-1H", NOW)
         messages = messages_for(market, Fixture().context(NOW))
         with self.assertLogs(level="WARNING"):
             self.assertEqual(len(configured_models()), 2)
@@ -136,7 +139,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_invalid_indicator_history(self):
         feeds = Fixture()
-        market = feeds.current_market("BTC-1H", NOW)
+        market = feeds.current_market("PREDICT-BTC-1H", NOW)
         for field, invalid in (("ema20", [1, 2, 3]), ("histogram", [1]*4),
                                ("signal", [float("nan")]*4), ("macd_cross_signal_at_T", "up"),
                                ("consecutive_higher_lows", 3)):
@@ -147,7 +150,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_input_contract(self):
         feeds = Fixture()
-        market = feeds.current_market("BTC-4H", NOW)
+        market = feeds.current_market("PREDICT-BTC-4H", NOW)
         market.update(winner="Down", quote=0.75)
         snapshot = feeds.context(NOW)
         task = json.loads(messages_for(market, snapshot)[1]["content"])["task"]
@@ -194,8 +197,8 @@ class ServiceTests(unittest.TestCase):
             path = Path(tmp)/"isolated.db"
             db = open_store(path)
             db.execute("ALTER TABLE predictions DROP COLUMN bias")
-            db.execute("INSERT INTO markets VALUES('old','BTC-1H',1,2,NULL,NULL,'btc-v3','UP')")
-            db.execute("INSERT INTO predictions(slug,model,status,decision) VALUES('old','m','ok','SKIP')")
+            db.execute("INSERT INTO markets VALUES('predict.fun:old','PREDICT-BTC-1H',1,2,NULL,NULL,'btc-v3','UP')")
+            db.execute("INSERT INTO predictions(slug,model,status,decision) VALUES('predict.fun:old','m','ok','SKIP')")
             db.commit()
             db.close()
             self.assertEqual(dashboard(path)["stats"][0]["bias_n"], 0)
@@ -206,10 +209,10 @@ class ServiceTests(unittest.TestCase):
             for i,(decision,bias,winner,status) in enumerate(cases):
                 ctx = {"environment":{"1h":{"atr_ratio_percentile_30d":[12,24,25,74,75,98][i]}}}
                 prompt = json.dumps([{}, {"content":json.dumps({"context":ctx})}])
-                db.execute("INSERT INTO markets VALUES(?,'BTC-1H',?,0,NULL,?,'btc-v4',?)",
-                           (str(i), i, prompt, winner))
+                db.execute("INSERT INTO markets VALUES(?,'PREDICT-BTC-1H',?,0,NULL,?,'btc-v4',?)",
+                           ("predict.fun:"+str(i), i, prompt, winner))
                 db.execute("INSERT INTO predictions(slug,model,status,decision,bias) VALUES(?,'m',?,?,?)",
-                           (str(i),status,decision,bias))
+                           ("predict.fun:"+str(i),status,decision,bias))
             db.commit()
             db.close()
             report = dashboard(path)
@@ -224,34 +227,33 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(overview["regimes"], [])
             self.assertTrue(overview["games"][0]["has_input"])
             self.assertNotIn("input", overview["games"][0])
-            filtered = dashboard(path, dict(period="BTC-1H", model="m"), section="regimes")
+            filtered = dashboard(path, dict(period="PREDICT-BTC-1H", model="m"), section="regimes")
             self.assertEqual(filtered["regimes"], report["regimes"])
             self.assertEqual(filtered["games"], [])
             with patch("nas.llm_store.market_input", side_effect=lambda slug: market_input(slug, path)):
                 client = app.test_client()
-                self.assertEqual(client.get("/llm/input?slug=5").get_data(as_text=True),
+                self.assertEqual(client.get("/llm/input?slug=predict.fun:5").get_data(as_text=True),
                                  report["games"][0]["input"])
                 self.assertEqual(client.get("/llm/input?slug=missing").status_code, 404)
 
-    def test_market_metadata_is_optional_and_never_decides_the_winner(self):
-        feeds = MarketFeeds()
-        market = dict(slug="s", event_slug="e", condition="c")
-        raw = dict(conditionId="c", slug="s", closed=True, closedTime=NOW,
-                   outcomes='["Down","Up"]', outcomePrices='["0","1"]')
-        event = dict(slug="e", markets=[raw], description="rules",
-                     eventMetadata={"priceToBeat":101, "finalPrice":100})
-        with patch.object(feeds, "get", side_effect=[raw, event]):
-            self.assertEqual(feeds.result(market), ("Up", NOW))
-        self.assertEqual((market["priceToBeat"], market["finalPrice"], market["rules"]), (101,100,"rules"))
-        other = dict(slug="s", condition="c")
-        with patch.object(feeds, "get", side_effect=[raw, event]):
-            self.assertEqual(feeds.result(other), ("Up", NOW))
-            self.assertNotIn("finalPrice", other)
-        with patch.object(feeds, "get", return_value=dict(raw, outcomePrices='["0.5","0.5"]')):
-            self.assertIsNone(feeds.result(market))
-        with patch.object(feeds, "get", return_value=dict(raw, conditionId="different")):
-            with self.assertRaises(ValueError):
-                feeds.result(market)
+    def test_old_periods_are_archived_and_do_not_trigger_settlement(self):
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp)/"archive.db"
+            db = open_store(path)
+            self.addCleanup(db.close)
+            for key in ("BTC-1H","BTC-4H"):
+                db.execute("INSERT INTO markets VALUES(?,?,1,2,?,NULL,'old',NULL)",
+                           (key,key,json.dumps(dict(strategy=key,slug=key))))
+                db.execute("INSERT INTO predictions(slug,model,status) VALUES(?,'old-model','ok')",(key,))
+            db.commit()
+            feeds=Mock()
+            settle(db,feeds,NOW)
+            feeds.result.assert_not_called()
+            report=dashboard(path)
+            self.assertEqual((report["count"],report["models"],report["versions"]),(0,[],[]))
+            self.assertEqual(db.execute("SELECT count(*) FROM markets WHERE winner IS NULL").fetchone()[0],2)
 
     def test_common_sample_history_filters_and_pagination(self):
         root = Path(__file__).resolve().parents[1] / "outputs/llm"
@@ -261,28 +263,28 @@ class ServiceTests(unittest.TestCase):
             db = open_store(path)
             for i in range(14):
                 db.execute("INSERT INTO markets VALUES(?,?,?,0,NULL,NULL,'btc-v4.1',?)",
-                           (str(i), "BTC-1H" if i<13 else "BTC-4H", NOW-i, "UP" if i<12 else None))
+                           ("predict.fun:"+str(i), "PREDICT-BTC-1H" if i<13 else "PREDICT-BTC-4H", NOW-i, "UP" if i<12 else None))
                 for name, decision in [("a","UP"),("b","SKIP" if i==1 else "DOWN" if i==2 else "UP")]:
                     db.execute("INSERT INTO predictions(slug,model,status,decision,response) VALUES(?,?,'ok',?,?)",
-                               (str(i),name,decision,'{"reasoning_content":"private","usage":{"total_tokens":87}}'))
+                               ("predict.fun:"+str(i),name,decision,'{"reasoning_content":"private","usage":{"total_tokens":87}}'))
             db.commit()
             db.close()
-            report = dashboard(path, dict(period="BTC-1H", page="2"))
-            self.assertEqual([g["slug"] for g in report["games"]], ["12"])
+            report = dashboard(path, dict(period="PREDICT-BTC-1H", page="2"))
+            self.assertEqual([g["slug"] for g in report["games"]], ["predict.fun:12"])
             self.assertEqual([(r["common_hits"],r["common_n"]) for r in report["stats"]], [(11,11),(10,11)])
             with patch("nas.llm_store.dashboard", return_value=report):
-                html = app.test_client().get("/?period=BTC-1H&page=2").get_data(as_text=True)
+                html = app.test_client().get("/?period=PREDICT-BTC-1H&page=2").get_data(as_text=True)
             self.assertIn('href="/llm" aria-current="page"', html)
             self.assertLess(html.index("同场对比"), html.index("官方已结算"))
             summary = html.split('<summary>', 1)[1].split('</summary>', 1)[0]
-            self.assertLess(summary.index('class="market-name"'), summary.index("https://predict.fun/market/bitcoin-up-or-down-"))
+            self.assertLess(summary.index('class="market-name"'), summary.index("https://predict.fun/market/12"))
             self.assertIn('width="16" height="16"', summary)
             self.assertIn('page=1#history">上一页</a>', html)
             self.assertIn('aria-disabled="true">下一页</span>', html)
             report = dashboard(path, dict(view="split", page="bad"))
             self.assertEqual(report["totals"]["n"],14)
             self.assertEqual(report["count"],1)
-            self.assertEqual(report["games"][0]["slug"],"2")
+            self.assertEqual(report["games"][0]["slug"],"predict.fun:2")
             with patch("nas.llm_store.dashboard", return_value=report):
                 html = app.test_client().get("/llm").get_data(as_text=True)
             self.assertIn("87 tokens", html)
@@ -298,29 +300,29 @@ class ServiceTests(unittest.TestCase):
             db = open_store(path)
             model = "deepseek/deepseek-flash"
             for i in range(15):
-                period = "BTC-4H" if i==14 else "BTC-1H"
+                period = "PREDICT-BTC-4H" if i==14 else "PREDICT-BTC-1H"
                 db.execute("INSERT INTO markets VALUES(?,?,?,0,NULL,NULL,'btc-v4.1','UP')",
-                           (str(i), period, NOW-i))
+                           ("predict.fun:"+str(i), period, NOW-i))
                 for name in ("other", "third", model):
                     if i==13 and name==model:
                         continue
                     vote = "UP" if name!=model or i>1 else ("DOWN" if i==0 else "SKIP")
                     db.execute("INSERT INTO predictions(slug,model,status,decision) VALUES(?,?,'ok',?)",
-                               (str(i), name, vote))
+                               ("predict.fun:"+str(i), name, vote))
             db.commit()
             db.close()
-            filters = dict(model=model, period="BTC-1H", days="7", version="btc-v4.1")
+            filters = dict(model=model, period="PREDICT-BTC-1H", days="7", version="btc-v4.1")
             report = dashboard(path, filters)
             self.assertEqual(report["performance"], dict(hits=11,settled=12,skips=1,total=13))
             self.assertEqual((report["count"],report["pages"]), (13,2))
             self.assertEqual([(r["model"],r["common_n"]) for r in report["stats"]], [(model,12)])
             self.assertEqual(dashboard(path, dict(filters, view="skip"))["count"], 1)
             self.assertEqual(dashboard(path, dict(filters, view="split"))["count"], 1)
-            self.assertEqual(dashboard(path, dict(filters, period="BTC-4H"))["count"], 1)
+            self.assertEqual(dashboard(path, dict(filters, period="PREDICT-BTC-4H"))["count"], 1)
             with patch("nas.llm_store.dashboard", return_value=report):
                 html = app.test_client().get("/llm").get_data(as_text=True)
             self.assertIn("91.7%", html)
-            self.assertIn("model=deepseek/deepseek-flash&amp;period=BTC-1H", html)
+            self.assertIn("model=deepseek/deepseek-flash&amp;period=PREDICT-BTC-1H", html)
             self.assertIn("▲ 一致", html)
             self.assertNotIn("<small>other</small>", html)
 
@@ -330,7 +332,7 @@ class ServiceTests(unittest.TestCase):
                       ["UP","DOWN","UP"], ["DOWN","DOWN","pending"]):
             models = [dict(model=str(i), decision=v, latency=None,
                            status="pending" if v=="pending" else "ok") for i,v in enumerate(votes)]
-            report["games"].append(dict(period="BTC-1H", slug=str(len(report["games"])),
+            report["games"].append(dict(period="PREDICT-BTC-1H", slug=str(len(report["games"])),
                                         info={}, models=models, start=NOW, end=NOW+3600))
         with patch("nas.llm_store.dashboard", return_value=report):
             html = app.test_client().get("/").get_data(as_text=True)
@@ -385,14 +387,14 @@ class ServiceTests(unittest.TestCase):
         with TemporaryDirectory(dir=root) as tmp:
             path = Path(tmp)/"long.db"
             db = open_store(path)
-            db.execute("INSERT INTO markets VALUES('s','BTC-1H',1,2,NULL,NULL,'btc-v4.1','UP')")
+            db.execute("INSERT INTO markets VALUES('predict.fun:s','PREDICT-BTC-1H',1,2,NULL,NULL,'btc-v4.1','UP')")
             reason = "涨"*316
             raw = json.dumps(dict(bias="UP", decision="UP", reason=reason))
             content = "```json\n"+raw+"\n```"
             response = json.dumps({"choices":[{"message":{"content":content, "reasoning_content":"private"}}]})
-            db.execute("INSERT INTO predictions(slug,model,status,reason,response) VALUES('s','old','invalid',?,?)",
+            db.execute("INSERT INTO predictions(slug,model,status,reason,response) VALUES('predict.fun:s','old','invalid',?,?)",
                        ("依据为空、格式错误或超过 300 字", response))
-            db.execute("INSERT INTO predictions(slug,model,status,decision,bias,reason) VALUES('s','new','ok','UP','UP',?)",
+            db.execute("INSERT INTO predictions(slug,model,status,decision,bias,reason) VALUES('predict.fun:s','new','ok','UP','UP',?)",
                        (reason,))
             db.commit()
             db.close()
@@ -425,7 +427,7 @@ class ServiceTests(unittest.TestCase):
         raw = json.dumps(dict(bias="UP", decision="UP", reason="test"))
         post.return_value.json.return_value = {"choices":[{"message":{"content":raw}}]}
         with patch("nas.llm_worker.time.time", side_effect=[NOW+239, NOW+3600]):
-            result = predict("test", [], Fixture().current_market("BTC-1H", NOW))
+            result = predict("test", [], Fixture().current_market("PREDICT-BTC-1H", NOW))
         self.assertEqual(result[0], "late")
         self.assertEqual(post.call_args.kwargs["timeout"], (30, 3361))
 
@@ -498,8 +500,8 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn("51.0¢", html)
                 self.assertIn("放弃时倾向命中率", html)
                 self.assertIn("不同波动率下的表现", html)
-                self.assertNotIn("btc-v4.1 · ", html)
-                self.assertIn("btc-v4.1 · ", client.get("/llm/regimes").get_data(as_text=True))
+                self.assertNotIn("btc-v4.2 · ", html)
+                self.assertIn("btc-v4.2 · ", client.get("/llm/regimes").get_data(as_text=True))
                 self.assertEqual(len(result["regimes"]), 10)
                 self.assertEqual(sum(r["skip_hits"] for r in result["stats"]), 2)
                 self.assertIn("&lt;test&gt;", html)

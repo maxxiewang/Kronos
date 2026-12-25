@@ -1,22 +1,22 @@
 """Opt-in Predict Account executor, isolated from model credentials and the web app."""
 from contextlib import closing
-from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from math import ceil
 from typing import NamedTuple
 import argparse
+import json
 import logging
 import os
 from pathlib import Path
 import re
 import sqlite3
 import time
-from zoneinfo import ZoneInfo
 
 import requests
 
 from nas.predict_events import WalletTrace
+from nas import llm_predict_fun as pf
 
 MODELS = {"deepseek/deepseek-flash", "glm-5.3-flash", "gpt-6.2-sol"}
 API = "https://api.predict.fun/v1"
@@ -29,9 +29,9 @@ STATE = Path("/trades/attempts.sqlite3")
 
 
 def consensus(db, start, now, activated):
-    rows = db.execute("""SELECT slug,model,status,decision,received FROM predictions
-        JOIN markets USING(slug) WHERE period='BTC-1H' AND start=? AND end=? AND winner IS NULL""",
-        (start,start+3600)).fetchall()
+    rows = db.execute("""SELECT slug,model,status,decision,received,market FROM predictions
+        JOIN markets USING(slug) WHERE period=? AND start=? AND end=? AND winner IS NULL""",
+        (pf.HOUR,start,start+3600)).fetchall()
     if len(rows) != 3 or {r[1] for r in rows} != MODELS or len({r[0] for r in rows}) != 1:
         return None
     side = rows[0][3]
@@ -40,12 +40,22 @@ def consensus(db, start, now, activated):
         return None
     if not start <= now < start+3600 or max(r[4] for r in rows) < activated:
         return None
-    return side
+    try:
+        market = json.loads(rows[0][5])
+    except (TypeError, ValueError):
+        return None
+    slug = slug_for(start)
+    if (not isinstance(market, dict) or rows[0][0] != "predict.fun:"+slug
+            or market.get("slug") != rows[0][0] or market.get("event_slug") != slug
+            or market.get("strategy") != pf.HOUR or market.get("start") != start
+            or market.get("end") != start+3600 or market.get("resolution_source") != pf.SPOT
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", str(market.get("market_id")))):
+        return None
+    return side, int(market["market_id"])
 
 
 def slug_for(start):
-    dt = datetime.fromtimestamp(start,ZoneInfo("America/New_York"))
-    return f"bitcoin-up-or-down-{dt:%B}-{dt.day}-{dt.year}-{dt.hour%12 or 12}{dt:%p}-et".lower()
+    return pf.event_slug(start, pf.HOUR)
 
 
 def select_market(category, start, side):
@@ -55,7 +65,7 @@ def select_market(category, start, side):
     if (category["slug"] != slug or market["categorySlug"] != slug
             or category["protocol"] != "LEGACY" or category["status"] != "OPEN"
             or category["marketVariant"] != "CRYPTO_UP_DOWN"
-            or any(datetime.fromisoformat(category[k]).timestamp() != t
+            or any(pf.epoch(category[k]) != t
                    for k,t in (("startsAt",start),("endsAt",start+3600)))
             or "BTC/USDT 1 hour" not in rules or "Binance" not in rules
             or "greater than or equal" not in rules
@@ -210,12 +220,14 @@ def ledger(path):
     return db
 
 
-def execute(db, client, start, side, trace=None):
+def execute(db, client, start, side, expected_market_id, trace=None):
     # Start diagnostics alongside the market lookup. Never wait to sweep.
     if trace is not None:
         trace.start(client.session.headers)
     market, token = select_market(client.call("/categories/"+slug_for(start)),start,side)
     mid = market["id"]
+    if mid != expected_market_id:
+        raise ValueError("Predict.fun signal market changed")
     book = client.call(f"/markets/{mid}/orderbook")
     terms = buy_terms(book,mid,side,start,time.time())
     order = None
@@ -351,9 +363,9 @@ def main():
                 refresh = now+20*3600
             if not db.execute("SELECT 1 FROM attempts WHERE opening=?", (start,)).fetchone() and SIGNALS.exists():
                 with closing(sqlite3.connect(SIGNALS.as_uri()+"?mode=ro",uri=True)) as signals:
-                    side = consensus(signals,start,now,activated)
-                if side:
-                    execute(db,client,start,side,WalletTrace() if live else None)
+                    signal = consensus(signals,start,now,activated)
+                if signal:
+                    execute(db,client,start,*signal,trace=WalletTrace() if live else None)
             if live and now >= check:
                 check = now+30
                 reconcile(db,client)

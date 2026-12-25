@@ -66,11 +66,11 @@ function showQuote(box, r) {
 function marketLink(parent, r, compact = false) {
     const slug = r?.event_slug || r?.slug;
     if (!slug) return;
-    const link = add(parent, "a", compact ? "市场 ↗" : "打开 Polymarket 场次 ↗", "market-link");
-    link.href = "https://polymarket.com/event/" + encodeURIComponent(slug);
+    const link = add(parent, "a", compact ? "市场 ↗" : "打开 Predict.fun 场次 ↗", "market-link");
+    link.href = "https://predict.fun/market/" + encodeURIComponent(slug);
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.setAttribute("aria-label", r.strategy + " " + when(r.start) + " · 在新标签页打开 Polymarket");
+    link.setAttribute("aria-label", r.strategy + " " + when(r.start) + " · 在新标签页打开 Predict.fun");
     link.addEventListener("click", event => event.stopPropagation());
 }
 

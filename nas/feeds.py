@@ -1,17 +1,12 @@
 """Public data clients. Requests honors the container HTTP(S)_PROXY environment."""
-import json
-import math
-import time
+from nas import llm_predict_fun as pf
 import pandas as pd
 import requests
 from nas.strategies import STRATEGIES
 
 
-GAMMA="https://gamma-api.polymarket.com"
 BINANCE="https://fapi.binance.com"
 BINANCE_FALLBACK="https://www.binance.com"
-CLOB="https://clob.polymarket.com"
-SERIES={"BTC-1H":10114,"BTC-4H":10331}
 
 
 def epoch(value):
@@ -29,83 +24,20 @@ class Feeds:
         response.raise_for_status()
         return response.json()
 
-    def market_data(self, raw, strategy_key, event=None):
-        strategy=STRATEGIES[strategy_key]
-        slug=raw["slug"]
-        prefix=f"btc-updown-{strategy.interval}-"
-        timestamp_slug=slug.startswith(prefix)
-        legacy_hourly=strategy.hours==1 and slug.startswith("bitcoin-up-or-down-")
-        if not timestamp_slug and not legacy_hourly:
-            raise ValueError(f"Unexpected market {slug}")
-        sides=dict(zip(json.loads(raw["outcomes"]),json.loads(raw["clobTokenIds"])))
-        if set(sides)!={"Up","Down"}:
-            raise ValueError(f"Unexpected outcome tokens: {slug}")
-        reported_start=raw.get("eventStartTime") or (event or {}).get("startTime")
-        if legacy_hourly and not reported_start:
-            raise ValueError(f"{slug}: missing opening time")
-        start=epoch(reported_start) if reported_start else int(slug.removeprefix(prefix))
-        if timestamp_slug and int(slug.removeprefix(prefix))!=start:
-            raise ValueError(f"{slug}: opening metadata conflicts with slug")
-        if (event or {}).get("startTime") and epoch(event["startTime"])!=start:
-            raise ValueError(f"{slug}: event and market opening times differ")
-        end=epoch(raw["endDate"])
-        if (event or {}).get("endDate") and epoch(event["endDate"])!=end:
-            raise ValueError(f"{slug}: event and market ending times differ")
-        if end-start!=strategy.hours*3600 or start%3600:
-            raise ValueError(f"{slug} does not have an aligned {strategy.interval} window")
-        event_slug = (event or {}).get("slug") or slug
-        return dict(slug=slug,event_slug=event_slug,asset="BTC",strategy=strategy_key,start=start,end=end,condition=raw["conditionId"],
-                    tokens=sides,resolution_source=raw.get("resolutionSource"),closed=bool(raw.get("closed")))
-
     def current_market(self,strategy_key,now):
-        strategy=STRATEGIES[strategy_key]
-        prefix=f"btc-updown-{strategy.interval}-"
-        params=dict(series_id=SERIES[strategy_key],closed="any",limit=12,order="startTime",ascending="false",
-                    start_time_min=pd.Timestamp(now-5*3600,unit="s",tz="UTC").isoformat(),
-                    start_time_max=pd.Timestamp(now+3600,unit="s",tz="UTC").isoformat())
-        response=self.get(f"{GAMMA}/events/keyset",params)
-        candidates={}
-        for event in response["events"]:
-            for raw in event.get("markets",[]):
-                slug=raw.get("slug","")
-                if not slug.startswith(prefix) and not (strategy.hours==1 and slug.startswith("bitcoin-up-or-down-")):
-                    continue
-                market=self.market_data(raw,strategy_key,event)
-                if market["start"]<=now<market["end"] and not market["closed"]:
-                    candidates[slug]=market
-        if len(candidates)>1:
-            raise ValueError(f"{strategy_key}: multiple current markets for the same strategy")
-        if candidates:
-            return next(iter(candidates.values()))
-        # The timestamp slug is tied to the actual UTC opening, which can be shifted for BTC 4H.
-        hour=now//3600*3600
-        for offset in range(strategy.hours):
-            slug=f"{prefix}{hour-offset*3600}"
-            try:
-                raw=self.get(f"{GAMMA}/markets/slug/{slug}")
-            except requests.HTTPError as error:
-                if error.response.status_code==404:
-                    continue
-                raise
-            market=self.market_data(raw,strategy_key)
-            if market["start"]<=now<market["end"] and not market["closed"]:
-                return market
-        return None
+        # Kronos retains its strategy keys for the calibrated gates.
+        period = "PREDICT-"+strategy_key if strategy_key in STRATEGIES else strategy_key
+        duration = pf.DURATIONS[period]
+        start = now//duration*duration
+        market, active, _ = pf.fetch_round(self.session, start, period)
+        if active:
+            return dict(market, strategy=strategy_key, closed=False)
 
-    def result(self, round_):
-        raw=self.get(f"{GAMMA}/markets/slug/{round_['slug']}")
-        if raw.get("conditionId")!=round_["condition"]:
-            raise ValueError("Market condition changed before settlement")
-        if not raw.get("closed"):
-            return None
-        payouts=dict(zip(json.loads(raw["outcomes"]),map(float,json.loads(raw.get("outcomePrices") or "[]"))))
-        if payouts.get("Up")==1 and payouts.get("Down")==0:
-            winner="Up"
-        elif payouts.get("Down")==1 and payouts.get("Up")==0:
-            winner="Down"
-        else:
-            return None
-        return winner,epoch(raw.get("closedTime") or pd.Timestamp.now(tz="UTC"))
+    def result(self, market):
+        return pf.result(self.session, market)
+
+    def book(self, market, decision):
+        return pf.book(self.session, market, decision)
 
     def candles(self,asset,interval,end,count):
         step=int(pd.Timedelta(interval).total_seconds())
@@ -155,23 +87,3 @@ class Feeds:
         if not (frame.available_at_utc==frame.index+delta).all() or epoch(frame.available_at_utc.iloc[-1])!=end:
             raise ValueError(f"{asset} {interval}: most recent candle is not yet closed")
         return frame
-
-    def book(self,token):
-        raw=self.get(f"{CLOB}/book",{"token_id":token})
-        return self.parse_book(raw)
-
-    @staticmethod
-    def parse_book(raw):
-        def levels(side):
-            result=[]
-            for row in raw[side]:
-                price,size=float(row["price"]),float(row["size"])
-                if not (0<price<1 and math.isfinite(size) and size>0):
-                    raise ValueError("Invalid CLOB price or size")
-                result.append((price,size))
-            return sorted(result)
-
-        bids,asks=levels("bids"),levels("asks")
-        return dict(bid=bids[-1][0] if bids else None,ask=asks[0][0] if asks else None,
-                    asks=asks,fetched_at=time.time(),timestamp=int(raw["timestamp"])/1000,
-                    min_size=float(raw["min_order_size"]))

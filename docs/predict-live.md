@@ -1,6 +1,6 @@
 # Predict.fun BTC 1H 独立执行器
 
-仅使用 DeepSeek Flash、GLM Flash 与 GPT-6.2-sol 在 Polymarket BTC 1H 同一场的有效 decision。三者同为 UP 或同为 DOWN 才执行。任一 SKIP、缺失、异常、超时、方向分歧均无订单。无需新增模型请求。两家判定价格可能不同，Predict.fun 按该场 Binance BTC/USDT 现货 1H 规则结算。
+仅使用 DeepSeek Flash、GLM Flash 与 GPT-6.2-sol 在 Predict.fun BTC 1H 同一场的有效 decision。三者同为 UP 或同为 DOWN 才执行。任一 SKIP、缺失、异常、超时、方向分歧均无订单。无需新增模型请求。仅接受 `PREDICT-BTC-1H` 的新信号，核对官方场次、起止时间和市场 ID 后才允许签单。场次按 Binance BTC/USDT 现货 1H 规则，以 Predict.fun 公布的胜方结算。4H 保持模拟。
 
 按起止时间、币种、规则、交易状态及结果代币核对 Predict.fun Legacy 合约。仅买入。每小时至多提交一次，金额固定为 1 USDT。共识形成后立即提交一笔 MARKET 买单，从所选方向最低卖价向上扫至 80¢（含）。UP 使用卖盘，DOWN 使用 1 减去 UP 买盘价。签名固定支付上限 1 USDT，按全额支出对应最低 1.25 份，签名价格上限为每份 80¢（手续费前）。首次有效快照无合格卖盘就放弃整场。未成交部分立即取消。允许部分成交意味着实际收到可能不到 1 份，买入手续费也可能减少实收份额。无自动补单、卖出、赎回或授权。全天最多提交 24 USDT 买单。
 
@@ -10,7 +10,7 @@
 
 ## 准备
 
-将 nas/predict-live.compose.yaml 与 nas/predict.env.example 放到 NAS 上原 compose.yaml 同级。使用包含 nas.predict_live 和 SDK 的新版 GHCR 镜像，原业务容器不必重建。执行器独立项目，只读挂载 outputs/llm，另写 outputs/predict-live。不要同时运行使用不同账本的副本，重启或升级保留账本。
+将 nas/predict-live.compose.yaml 与 nas/predict.env.example 放到 NAS 上原 compose.yaml 同级。使用包含 nas.predict_live 和 SDK 的新版 GHCR 镜像，从旧信号源升级时需同步更新 LLM Worker、Kronos Worker、Web 和执行器，移除旧版 Python 覆盖挂载。执行器独立项目，只读挂载 outputs/llm，另写 outputs/predict-live。不要同时运行使用不同账本的副本，重启或升级保留账本。
 
 ```sh
 umask 077
@@ -20,7 +20,7 @@ chmod 600 predict.env
 chmod 700 predict-secrets
 ```
 
-执行器通过外部 Docker 网络 `hermes-network` 访问 `http://mihomo:7890`。合并部署时将执行器的代理环境变量和 networks 一并复制，已有的顶层 mihomo 网络定义可复用。代理环境变量也可能影响 RPC。更改 Compose 后只需重建执行器容器，无需更新镜像。预演时可在容器内检查代理选择和公开接口连通性，预期输出为 True 和 200。此检查不验证交易权限。
+若现有部署配置了代理，执行器可通过外部 Docker 网络 `hermes-network` 访问 `http://mihomo:7890`。合并部署时将执行器的代理环境变量和 networks 一并复制，已有的顶层 mihomo 网络定义可复用。代理环境变量也可能影响 RPC。更改 Compose 后只需重建执行器容器，无需更新镜像。预演时可在容器内检查代理选择和公开接口连通性，预期输出为 True 和 200。此检查不验证交易权限。
 
 ```sh
 python -c 'import requests as r; u="https://api.predict.fun/cdn-cgi/trace"; print(r.utils.get_environ_proxies(u).get("https")=="http://mihomo:7890", r.get(u,timeout=10).status_code)'
@@ -67,7 +67,7 @@ print("HTTP", r.status_code, "loc", m[1] if m else "unknown")'
 
 这笔订单已取消，已结算份额为零。执行器提交的是 MARKET 市价单，允许部分成交，未成交部分立即取消，不会留在订单簿上。若撮合时 80¢ 以内的合格深度已耗尽，仍可能零成交。平台还可能在受理后检查余额和授权，或在结算失败时取消订单。参见 [Legacy 下单说明](https://dev.predict.fun/legacy/trading/place-orders)和[订单生命周期](https://dev.predict.fun/legacy/trading/order-lifecycle)。
 
-旧版固定零滑点，签名价格会受快照档位限制。升级可使用新版镜像或绿联覆盖包，保留原有挂载和账本。预演日志出现 `MARKET sweep` 和 `cap_cents=80` 表示容器已载入新版扫单逻辑。不要重发旧订单。
+旧版固定零滑点，签名价格会受快照档位限制。升级请使用新版镜像，保留原有挂载和账本。预演日志出现 `MARKET sweep` 和 `cap_cents=80` 表示容器已载入新版扫单逻辑。不要重发旧订单。
 
 按同一个订单哈希查看执行器日志。提交时记录均价、最低接收份额（均为 wei）、滑点和快照年龄。实盘产生信号时会短暂订阅[钱包事件](https://dev.predict.fun/websocket/how-tos/follow-your-orders)，与查市场并行启动，提交不等待订阅。连接后监听约 90 秒，若订阅尚未就绪，可能错过早期事件。只记录本单事件名和已知原因，不记录 JWT、签名或原始事件。订阅失败或断线可能丢失原因，不改变 REST 查单和防重逻辑。平台不会回放历史事件。
 

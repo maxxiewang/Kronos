@@ -1,5 +1,5 @@
-"""Read-only Polymarket simulation. No order signing or submission."""
-from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+"""Read-only Predict.fun depth simulation. No order signing or submission."""
+from decimal import Decimal, ROUND_DOWN
 import math
 import os
 
@@ -24,9 +24,9 @@ def simulate(market, decision, received, book):
 
     if not book:
         return reject("盘口请求失败")
-    if (not market.get("condition") or book.get("condition") != market["condition"]
-            or book.get("asset_id") != market["tokens"][decision.title()]):
-        return reject("盘口市场或方向代币不匹配")
+    if (not market.get("market_id") or book.get("market_id") != market["market_id"]
+            or book.get("side") != decision or decision not in ("UP","DOWN")):
+        return reject("盘口市场或方向不匹配")
     fetched, timestamp = book["fetched_at"], book["timestamp"]
     if not (market["start"] <= received <= fetched < market["end"]
             and market["start"] <= timestamp < market["end"]):
@@ -37,12 +37,12 @@ def simulate(market, decision, received, book):
         return reject("卖盘为空")
     if book.get("bid") and book["bid"] >= book["ask"]:
         return reject("盘口买卖价交叉")
-    if not math.isfinite(book["min_size"]) or book["min_size"] <= 0:
+    if "min_size" in book and (not math.isfinite(book["min_size"]) or book["min_size"] <= 0):
         return reject("最小单量无效")
 
-    rate = market.get("taker_rate")
+    # No verified venue fee schedule in the public round. Show gross P&L.
     fills = []
-    spent = shares = fees = Decimal(0)
+    spent = shares = Decimal(0)
     for price, size in book["asks"]:
         p = Decimal(str(price))
         if p > cap or spent >= budget:
@@ -50,20 +50,16 @@ def simulate(market, decision, received, book):
         qty = min(Decimal(str(size)), (budget-spent)/p).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
         if not qty:
             break
-        fee = None
-        if rate is not None:
-            fee = (qty*Decimal(str(rate))*p*(1-p)).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
-            fees += fee
-        fills.append(dict(price=price, shares=float(qty), fee=float(fee) if fee is not None else None))
+        fills.append(dict(price=price, shares=float(qty), fee=None))
         shares += qty
         spent += qty*p
     if not shares:
         return reject("限价内无可买深度")
-    if shares < Decimal(str(book["min_size"])):
+    if shares < Decimal(str(book.get("min_size",0))):
         return reject("可买份数低于最小单量")
     return dict(order, status="partial" if budget-spent >= Decimal("0.01") else "filled",
                 fills=fills, spent=float(spent), shares=float(shares), average=float(spent/shares),
-                rate=rate, fee=float(fees) if rate is not None else None)
+                rate=None, fee=None)
 
 
 def position(entry, winner):
