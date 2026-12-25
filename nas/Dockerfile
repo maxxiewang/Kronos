@@ -3,8 +3,8 @@ FROM ${RUNTIME_IMAGE}
 
 WORKDIR /app
 # Isolate the optional execution SDK from the model/web dependency path.
-RUN pip install --no-cache-dir --target /opt/predict predict-sdk==0.1.9 \
-    && PYTHONPATH=/opt/predict python -c "from predict_sdk import OrderBuilder, OrderBuilderOptions, ChainId, BuildOrderInput, Side"
+RUN pip install --no-cache-dir --target /opt/predict predict-sdk==0.1.9 websockets==15.0.1 \
+    && PYTHONPATH=/opt/predict python -c "from predict_sdk import OrderBuilder, OrderBuilderOptions, ChainId, BuildOrderInput, Side; from websockets.sync.client import connect"
 # The initial runtime is the previously published image. Clear only its bundled source.
 RUN rm -rf /app/model /app/scripts /app/nas /app/LICENSE
 COPY LICENSE .

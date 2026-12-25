@@ -1,7 +1,10 @@
 """Opt-in Predict Account executor, isolated from model credentials and the web app."""
 from contextlib import closing
 from datetime import datetime
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal
+from fractions import Fraction
+from math import ceil
+from typing import NamedTuple
 import argparse
 import logging
 import os
@@ -13,10 +16,14 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from nas.predict_events import WalletTrace
+
 MODELS = {"deepseek/deepseek-flash", "glm-5.3-flash", "gpt-6.2-sol"}
 API = "https://api.predict.fun/v1"
 UNIT = 10**18
-CAP = Decimal("0.80")
+CAP = Fraction(80, 100)
+MIN_SHARES_WEI = ceil(UNIT / CAP)
+BPS = 10_000
 SIGNALS = Path("/signals/btc_1h_4h.sqlite3")
 STATE = Path("/trades/attempts.sqlite3")
 
@@ -66,8 +73,14 @@ def select_market(category, start, side):
     return market, token
 
 
+class BuyTerms(NamedTuple):
+    average_wei: int
+    min_shares_wei: int
+    slippage_bps: int
+
+
 def buy_terms(book, market_id, side, start, now):
-    """Keep the exact 1 USDT minimum. Do not round the buy notional down to shares."""
+    """Quote the current book, but allow immediate execution through 80 cents."""
     if side not in ("UP","DOWN") or book["marketId"] != market_id:
         raise ValueError("book")
     timestamp = book["updateTimestampMs"]/1000
@@ -78,10 +91,13 @@ def buy_terms(book, market_id, side, start, now):
         price, qty = Decimal(str(p)), Decimal(str(q))
         if not 0 < price < 1 or not qty.is_finite() or qty <= 0:
             raise ValueError("level")
-        levels.append((price if side=="UP" else 1-price,qty))
+        price = Fraction(price)
+        levels.append((price if side=="UP" else 1-price,Fraction(qty)))
     if not levels:
         return None
-    spent = shares = Decimal(0)
+    # Keep the VWAP exact until conversion to wei. Decimal division followed
+    # by inversion can turn a single 51 cent level into 51 cents minus 1 wei.
+    spent = shares = Fraction(0)
     for price,qty in sorted(levels):
         if price > CAP or spent >= 1:
             break
@@ -91,16 +107,18 @@ def buy_terms(book, market_id, side, start, now):
         worst = price
     if not shares:
         return None
-    # For partial depth, leave the remainder cancellable. The signed ratio
-    # limits the buy price even if the book moves before matching.
-    take = int((UNIT/worst).to_integral_value(rounding=ROUND_CEILING))
-    return min(int(worst*UNIT), int(spent*UNIT/shares)), take
+    # Legacy min-out BUY: the SDK discounts shares at the last consumed tier.
+    # Round tolerance up to cover the cap even on a half-bp tick. Never derive
+    # the signed minimum from rounded bps: 1 USDT / 1.25 shares fixes it at 80c.
+    slippage = ceil(BPS * (1 - worst / CAP))
+    return BuyTerms(int(spent*UNIT/shares), MIN_SHARES_WEI, slippage)
 
 
 def sign_order(builder, market, token, terms, account=None):
     from predict_sdk import BuildOrderInput, Side
-    average, take = terms
-    if not 0 < average <= int(CAP*UNIT) or take <= UNIT or UNIT*UNIT > take*int(CAP*UNIT):
+    average, take, slippage = terms
+    if (not 0 < average <= CAP*UNIT or take != MIN_SHARES_WEI
+            or not 0 <= slippage < BPS or UNIT > take*CAP):
         raise ValueError("price or quantity")
     order = builder.build_order("MARKET", BuildOrderInput(
         side=Side.BUY, token_id=token, maker_amount=UNIT, taker_amount=take,
@@ -118,18 +136,30 @@ def sign_order(builder, market, token, terms, account=None):
     fields = dict(typed.message, expiration=int(signed.expiration),
                   hash=builder.build_typed_data_hash(typed), signature=signed.signature)
     return dict(order=fields, strategy="MARKET", isFillOrKill=False, pricePerShare=str(average),
-                isMinAmountOut=True, slippageBps="0")
+                isMinAmountOut=True, slippageBps=str(slippage))
 
 
 class ApiError(Exception):
-    """Only include method, endpoint and machine-readable code in logs."""
+    """Keep raw response text and request credentials out of logs."""
     def __init__(self, method, path, status, data):
         code = data.get("error") if isinstance(data, dict) else None
         if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code):
             code = "no_error_code"
         self.code = code
         self.status = status
-        super().__init__(f"{method} {path} HTTP={status} error={code}")
+        summary = f"{method} {path} HTTP={status} error={code}"
+        if status == 403 and code == "forbidden":
+            # Human-readable text is only a diagnostic hint, never a state transition.
+            message = data.get("message")
+            if (isinstance(message, str) and message.strip().rstrip(".").lower()
+                    == "this operation is not available in your jurisdiction"):
+                summary += " hint=restricted_region"
+            else:
+                summary += " hint=check_region_or_wallet"
+            trace = data.get("trace")
+            if isinstance(trace, str) and re.fullmatch(r"[0-9a-fA-F]{32}", trace):
+                summary += f" trace={trace}"
+        super().__init__(summary)
 
 
 def diagnostic(exc):
@@ -180,7 +210,10 @@ def ledger(path):
     return db
 
 
-def execute(db, client, start, side):
+def execute(db, client, start, side, trace=None):
+    # Start diagnostics alongside the market lookup. Never wait to sweep.
+    if trace is not None:
+        trace.start(client.session.headers)
     market, token = select_market(client.call("/categories/"+slug_for(start)),start,side)
     mid = market["id"]
     book = client.call(f"/markets/{mid}/orderbook")
@@ -197,11 +230,20 @@ def execute(db, client, start, side):
     # Durable intent BEFORE network submission. Never repeat after timeout/crash.
     with db:
         inserted = db.execute("INSERT OR IGNORE INTO attempts VALUES(?,?,?,?,?,?,NULL,?)",
-                              (start,side,mid,str(terms[0]) if terms else None,digest,status,now))
+                              (start,side,mid,str(terms.average_wei) if terms else None,digest,status,now))
     if not inserted.rowcount:
         return
-    logging.info("BTC 1H %s %s %s %s",start,side,status,digest or "")
+    logging.info("BTC 1H %s %s %s %s",start,side,"SUBMITTING" if order else status,digest or "")
+    if terms:
+        logging.info("BTC 1H %s MARKET sweep market=%s cap_cents=80 avg_price_wei=%s "
+                     "min_shares_wei=%s slippage_bps=%s book_age_ms=%d",
+                     start,mid,terms.average_wei,terms.min_shares_wei,terms.slippage_bps,
+                     now*1000-book["updateTimestampMs"])
     if order:
+        if trace is not None:
+            trace.digest = digest
+            if not trace.ready.is_set():
+                logging.warning("Wallet diagnostics pending; early events may be missed")
         if time.time() >= start+3600 or time.time()-book["updateTimestampMs"]/1000 > 10:
             with db:
                 db.execute("UPDATE attempts SET status='EXPIRED_BEFORE_SEND' WHERE opening=?", (start,))
@@ -209,13 +251,17 @@ def execute(db, client, start, side):
         try:
             data = client.call("/orders", {"data":order})
         except ApiError as exc:
-            # Never resubmit. Only terminal validation errors can rule out acceptance.
-            if exc.status in (400, 422) and exc.code.startswith("create_order_") and exc.code not in (
-                    "create_order_contract_order_filled_or_cancelled", "create_order_duplicate_order"):
+            # An API refusal is definitive. A bare 403 from a proxy is ambiguous.
+            forbidden = exc.status == 403 and exc.code == "forbidden"
+            invalid = (exc.status in (400, 422) and exc.code.startswith("create_order_")
+                       and exc.code not in ("create_order_contract_order_filled_or_cancelled",
+                                            "create_order_duplicate_order"))
+            if forbidden or invalid:
+                status = "REJECTED:"+exc.code
                 with db:
                     db.execute("UPDATE attempts SET status=?,updated=? WHERE opening=?",
-                               ("REJECTED:"+exc.code,time.time(),start))
-            logging.error("BTC 1H %s hash=%s %s",start,digest,exc)
+                               (status,time.time(),start))
+            logging.error("BTC 1H %s hash=%s %s status=%s",start,digest,exc,status)
             return
         if data["orderHash"].lower() != digest.lower():
             raise ValueError("order hash mismatch")
@@ -269,7 +315,10 @@ def reconcile(db, client):
                        WHERE opening=? AND hash=? AND status=?""",
                        (state,filled,now,start,digest,previous))
             db.execute("DELETE FROM lookup_retries WHERE opening=?", (start,))
-        logging.info("Order %s %s filled_wei=%s",digest,state,filled)
+        if state == "CANCELLED" and filled == "0":
+            logging.warning("Order %s CANCELLED filled_wei=0; check wallet events for this hash",digest)
+        else:
+            logging.info("Order %s %s filled_wei=%s",digest,state,filled)
 
 
 def main():
@@ -304,7 +353,7 @@ def main():
                 with closing(sqlite3.connect(SIGNALS.as_uri()+"?mode=ro",uri=True)) as signals:
                     side = consensus(signals,start,now,activated)
                 if side:
-                    execute(db,client,start,side)
+                    execute(db,client,start,side,WalletTrace() if live else None)
             if live and now >= check:
                 check = now+30
                 reconcile(db,client)

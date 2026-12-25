@@ -49,11 +49,11 @@ class TestPredictLive(unittest.TestCase):
 
     def test_cap(self):
         for side in ("UP","DOWN"):
-            self.assertEqual(live.buy_terms(BOOK,27,side,T,T+1),(8*10**17,125*10**16))
+            self.assertEqual(live.buy_terms(BOOK,27,side,T,T+1),(8*10**17,125*10**16,0))
         self.assertIsNone(live.buy_terms(dict(BOOK,asks=[[.801,3]]),27,"UP",T,T+1))
         self.assertIsNone(live.buy_terms(dict(BOOK,bids=[[.19,100]]),27,"DOWN",T,T+1))
         self.assertEqual(live.buy_terms(dict(BOOK,asks=[[.81,5],[.5,.4]]),27,"UP",T,T+1),
-                         (5*10**17,2*10**18))
+                         (5*10**17,125*10**16,3750))
         for mid,now in ((22,T),(27,T+11)):
             with self.assertRaises(ValueError):
                 live.buy_terms(BOOK,mid,"UP",T,now)
@@ -70,7 +70,7 @@ class TestPredictLive(unittest.TestCase):
             validator = contracts.return_value.ecdsa_validator.functions
             validator.ecdsaValidatorStorage.return_value.call.return_value = signer.address
             builder = OrderBuilder.make(ChainId.BNB_MAINNET,signer,OrderBuilderOptions(predict_account=account))
-        for price in (.01,.49,.51,.56,.79,.8):
+        for price,bps in ((.01,9875),(.49,3875),(.51,3625),(.56,3000),(.79,125),(.799,13),(.8,0)):
             terms = live.buy_terms(dict(BOOK,asks=[[price,500]]),27,"UP",T,T+1)
             data = live.sign_order(builder,MARKET,"101",terms,account)
             order = data["order"]
@@ -79,10 +79,47 @@ class TestPredictLive(unittest.TestCase):
             self.assertEqual(order["signer"],account)
             self.assertTrue(order["signature"].startswith("0x01"))
             self.assertEqual(int(order["makerAmount"]),live.UNIT)
-            self.assertGreater(int(order["takerAmount"]),live.UNIT)
-            self.assertLessEqual(int(order["makerAmount"])*100,int(order["takerAmount"])*80)
+            self.assertEqual(int(order["takerAmount"]),125*10**16)
+            self.assertEqual(int(order["makerAmount"])*100,int(order["takerAmount"])*80)
+            self.assertEqual(data["strategy"],"MARKET")
             self.assertFalse(data["isFillOrKill"])
+            self.assertEqual(data["slippageBps"],str(bps))
+            self.assertTrue(data["isMinAmountOut"])
+            self.assertEqual(int(data["pricePerShare"]),terms[0])
+            self.assertGreaterEqual(live.UNIT**2,int(order["takerAmount"])*terms[0])
             json.dumps(data)
+        for invalid in (terms._replace(min_shares_wei=125*10**16-1),
+                        terms._replace(average_wei=801*10**15),terms._replace(slippage_bps=10000)):
+            with self.assertRaises(ValueError):
+                live.sign_order(builder,MARKET,"101",invalid,account)
+
+        # Exercise the real SDK through the executor, with a fake REST transport.
+        for side,token in (("UP","101"),("DOWN","102")):
+            db = live.ledger(":memory:")
+            self.addCleanup(db.close)
+            def respond(path, body=None):
+                if path.startswith("/categories/"):
+                    return CATEGORY
+                if path == "/markets/27/orderbook":
+                    return dict(BOOK,asks=[[.51,5]],bids=[[.49,5]])
+                self.assertEqual(path,"/orders")
+                wire = body["data"]
+                self.assertEqual(wire["strategy"],"MARKET")
+                self.assertFalse(wire["isFillOrKill"])
+                self.assertEqual(wire["pricePerShare"],str(51*10**16))
+                self.assertEqual(wire["slippageBps"],"3625")
+                self.assertTrue(wire["isMinAmountOut"])
+                signed = wire["order"]
+                self.assertEqual(str(signed["tokenId"]),token)
+                self.assertEqual(int(signed["makerAmount"]),live.UNIT)
+                self.assertEqual(int(signed["takerAmount"]),125*10**16)
+                return {"orderHash":signed["hash"]}
+            client = Mock(builder=builder,account=account)
+            client.call.side_effect = respond
+            with patch("nas.predict_live.time.time",return_value=T+1):
+                live.execute(db,client,T,side)
+            self.assertEqual(client.call.call_count,3)
+            self.assertEqual(db.execute("SELECT status FROM attempts").fetchone(),("ACCEPTED",))
 
     @patch("nas.predict_live.time.time",return_value=T+4)
     def test_preview_no_post(self,clock):
@@ -136,14 +173,29 @@ class TestPredictLive(unittest.TestCase):
                 client.call("/orders/0x123")
             self.assertEqual(str(ctx.exception),"GET /orders/0x123 HTTP=502 error=no_error_code")
 
+    def test_forbidden_diagnostics_do_not_log_response_text(self):
+        trace = "5c1e0d7a9b3f4e62a8d1c7f0b2e49a35"
+        data = dict(error="forbidden", trace=trace,
+                    message="This operation is not available in your jurisdiction.")
+        error = live.ApiError("POST","/orders",403,data)
+        self.assertEqual(live.diagnostic(error),
+                         "POST /orders HTTP=403 error=forbidden hint=restricted_region trace="+trace)
+        data.update(message="private wallet details", trace="secret\n"+trace)
+        error = live.ApiError("POST","/orders",403,data)
+        self.assertEqual(live.diagnostic(error),
+                         "POST /orders HTTP=403 error=forbidden hint=check_region_or_wallet")
+
     @patch("nas.predict_live.time.time",return_value=T+4)
     @patch("nas.predict_live.sign_order",return_value={"order":{"hash":"0x123"}})
     def test_rejection_and_ambiguous_errors(self,sign,clock):
         for http,code,expected in [
                 (400,"create_order_invalid_expiration_timestamp","REJECTED:create_order_invalid_expiration_timestamp"),
                 (400,"create_order_duplicate_order","SUBMISSION_UNKNOWN"),
+                (403,"forbidden","REJECTED:forbidden"),
+                (403,None,"SUBMISSION_UNKNOWN"),
+                (503,"forbidden","SUBMISSION_UNKNOWN"),
                 (503,"unavailable","SUBMISSION_UNKNOWN")]:
-            with self.subTest(code=code):
+            with self.subTest(http=http,code=code):
                 db = live.ledger(":memory:")
                 self.addCleanup(db.close)
                 client=Mock()
@@ -152,9 +204,14 @@ class TestPredictLive(unittest.TestCase):
                 with self.assertLogs(level="ERROR") as logs:
                     live.execute(db,client,T,"UP")
                     live.execute(db,client,T,"UP")
-                self.assertIn(code,logs.output[0])
+                self.assertIn("error="+(code or "no_error_code"),logs.output[0])
+                self.assertIn("status="+expected,logs.output[0])
                 self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0],expected)
                 self.assertEqual(sum(c.args[0]=="/orders" for c in client.call.call_args_list),1)
+                if expected.startswith("REJECTED:"):
+                    client.call.reset_mock()
+                    live.reconcile(db,client)
+                    client.call.assert_not_called()
 
     @patch("nas.predict_live.execute")
     @patch("nas.predict_live.Client")
@@ -203,3 +260,85 @@ class TestPredictLive(unittest.TestCase):
                 live.reconcile(db,client)
         self.assertEqual(db.execute("SELECT status,filled_wei FROM attempts").fetchone(),("FILLED","123"))
         self.assertFalse(db.execute("SELECT 1 FROM lookup_retries").fetchone())
+
+    def test_every_tick_can_sweep_to_exactly_80(self):
+        for tick in range(1,801):
+            book = dict(BOOK,asks=[[tick/1000,2000]],bids=[[(1000-tick)/1000,2000]])
+            for side in ("UP","DOWN"):
+                price,take,bps = live.buy_terms(book,27,side,T,T+1)
+                self.assertEqual(price,tick*10**15)
+                self.assertEqual(take,125*10**16)
+                self.assertEqual(bps,10000-(tick*10000//800))
+                self.assertEqual(live.UNIT**2,take*800*10**15)
+                self.assertLess(live.UNIT**2,take*801*10**15)
+
+    def test_multiple_levels_use_vwap_and_worst_eligible_price(self):
+        book = dict(BOOK,asks=[[.81,10],[.60,5],[.51,1]],bids=[[.49,1],[.40,5]])
+        for side in ("UP","DOWN"):
+            price,take,bps = live.buy_terms(book,27,side,T,T+1)
+            self.assertEqual(price,live.UNIT*60//109)
+            self.assertEqual(take,125*10**16)
+            self.assertEqual(bps,2500)
+
+    def test_moving_book_can_cross_80_but_not_81(self):
+        for side in ("UP","DOWN"):
+            quote = dict(BOOK,asks=[[.51,10]],bids=[[.49,10]])
+            terms = live.buy_terms(quote,27,side,T,T+1)
+            self.assertEqual(terms,(51*10**16,125*10**16,3625))
+            for cents in (51,52,60,79,80,81):
+                self.assertEqual(cents*terms.min_shares_wei <= 100*live.UNIT, cents <= 80)
+
+    @patch("nas.predict_live.time.time",return_value=T+4)
+    @patch("nas.predict_live.sign_order",return_value={"order":{"hash":"0x123"}, "slippageBps":"0"})
+    def test_cancelled_zero_after_acceptance_never_reposts(self,sign,clock):
+        db = live.ledger(":memory:")
+        self.addCleanup(db.close)
+        client,trace = Mock(),Mock()
+        trace.ready.is_set.return_value = False
+        client.call.side_effect = [CATEGORY,BOOK,dict(orderHash="0x123"),
+            dict(order={"hash":"0x123"},marketId=27,status="CANCELLED",amountFilled="0"),
+            CATEGORY,BOOK]
+        with self.assertLogs(level="INFO") as logs:
+            live.execute(db,client,T,"UP",trace)
+            live.reconcile(db,client)
+            live.reconcile(db,client)
+            live.execute(db,client,T,"UP")
+        self.assertEqual(trace.digest,"0x123")
+        trace.ready.wait.assert_not_called()
+        self.assertEqual(db.execute("SELECT status,filled_wei FROM attempts").fetchone(),("CANCELLED","0"))
+        self.assertEqual(sum(c.args[0]=="/orders" for c in client.call.call_args_list),1)
+        self.assertTrue(any("CANCELLED filled_wei=0" in line for line in logs.output))
+
+    def test_wallet_trace_only_logs_matching_safe_events(self):
+        ws = Mock()
+        trace = live.WalletTrace()
+        trace.digest = "0xabc"
+        topic = "predictWalletEvents/privateJWT"
+        def event(digest,kind,reason):
+            return json.dumps(dict(type="M",topic=topic,
+                          data=dict(type=kind,orderHash=digest,reason=reason,details="secret")))
+        ws.recv.side_effect = [json.dumps(dict(type="R",requestId=1,success=True)),
+            json.dumps(dict(type="M",topic="heartbeat",data=123)),
+            event("0xother","orderAccepted","private"),
+            event("0xABC","orderNotAccepted","noMarketMatch"),
+            event("0xabc","orderCancelled","secret"),TimeoutError()]
+        with self.assertLogs(level="INFO") as logs:
+            trace._listen(ws,topic)
+        self.assertTrue(trace.ready.is_set())
+        self.assertEqual(json.loads(ws.send.call_args.args[0]),dict(method="heartbeat",data=123))
+        self.assertEqual(len(logs.output),2)
+        self.assertIn("reason=noMarketMatch",logs.output[0])
+        self.assertIn("reason=unspecified",logs.output[1])
+        self.assertNotRegex(str(logs.output),"private|secret|0xother")
+
+    def test_wallet_trace_connection_failure_redacted(self):
+        try:
+            import websockets.sync.client
+        except ImportError:
+            self.skipTest("optional executor websocket")
+        trace = live.WalletTrace()
+        with patch("websockets.sync.client.connect",side_effect=OSError("private")), self.assertLogs() as logs:
+            trace._run({"Authorization":"Bearer secret","x-api-key":"private"})
+        self.assertTrue(trace.ready.is_set())
+        self.assertIn("OSError",logs.output[0])
+        self.assertNotRegex(str(logs.output),"private|secret")
