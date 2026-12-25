@@ -274,7 +274,9 @@ class ServiceTests(unittest.TestCase):
                 html = app.test_client().get("/?period=BTC-1H&page=2").get_data(as_text=True)
             self.assertIn('href="/llm" aria-current="page"', html)
             self.assertLess(html.index("同场对比"), html.index("官方已结算"))
-            self.assertLess(html.index("https://predict.fun/market/bitcoin-up-or-down-"), html.index("<details>"))
+            summary = html.split('<summary>', 1)[1].split('</summary>', 1)[0]
+            self.assertLess(summary.index('class="market-name"'), summary.index("https://predict.fun/market/bitcoin-up-or-down-"))
+            self.assertIn('width="16" height="16"', summary)
             self.assertIn('page=1#history">上一页</a>', html)
             self.assertIn('aria-disabled="true">下一页</span>', html)
             report = dashboard(path, dict(view="split", page="bad"))
