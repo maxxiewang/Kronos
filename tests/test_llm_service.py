@@ -257,6 +257,13 @@ class ServiceTests(unittest.TestCase):
             report = dashboard(path, dict(period="BTC-1H", page="2"))
             self.assertEqual([g["slug"] for g in report["games"]], ["12"])
             self.assertEqual([(r["common_hits"],r["common_n"]) for r in report["stats"]], [(11,11),(10,11)])
+            with patch("nas.llm_store.dashboard", return_value=report):
+                html = app.test_client().get("/?period=BTC-1H&page=2").get_data(as_text=True)
+            self.assertIn('href="/llm" aria-current="page"', html)
+            self.assertLess(html.index("同场对比"), html.index("官方已结算"))
+            self.assertLess(html.index("https://polymarket.com/event/12"), html.index("<details>"))
+            self.assertIn('page=1#history">上一页</a>', html)
+            self.assertIn('aria-disabled="true">下一页</span>', html)
             report = dashboard(path, dict(view="split", page="bad"))
             self.assertEqual(report["totals"]["n"],14)
             self.assertEqual(report["count"],1)
@@ -267,6 +274,54 @@ class ServiceTests(unittest.TestCase):
             self.assertIn("未获取盘口", html)
             self.assertNotIn("private", html)
             self.assertEqual(dashboard(path, dict(view="pending"))["count"],2)
+
+    def test_model_period_filter(self):
+        root = Path(__file__).resolve().parents[1] / "outputs/llm"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp)/"models.db"
+            db = open_store(path)
+            model = "deepseek/deepseek-flash"
+            for i in range(15):
+                period = "BTC-4H" if i==14 else "BTC-1H"
+                db.execute("INSERT INTO markets VALUES(?,?,?,0,NULL,NULL,'btc-v4.1','UP')",
+                           (str(i), period, NOW-i))
+                for name in ("other", "third", model):
+                    if i==13 and name==model:
+                        continue
+                    vote = "UP" if name!=model or i>1 else ("DOWN" if i==0 else "SKIP")
+                    db.execute("INSERT INTO predictions(slug,model,status,decision) VALUES(?,?,'ok',?)",
+                               (str(i), name, vote))
+            db.commit()
+            db.close()
+            filters = dict(model=model, period="BTC-1H", days="7", version="btc-v4.1")
+            report = dashboard(path, filters)
+            self.assertEqual(report["performance"], dict(hits=11,settled=12,skips=1,total=13))
+            self.assertEqual((report["count"],report["pages"]), (13,2))
+            self.assertEqual([(r["model"],r["common_n"]) for r in report["stats"]], [(model,12)])
+            self.assertEqual(dashboard(path, dict(filters, view="skip"))["count"], 1)
+            self.assertEqual(dashboard(path, dict(filters, view="split"))["count"], 1)
+            self.assertEqual(dashboard(path, dict(filters, period="BTC-4H"))["count"], 1)
+            with patch("nas.llm_store.dashboard", return_value=report):
+                html = app.test_client().get("/llm").get_data(as_text=True)
+            self.assertIn("91.7%", html)
+            self.assertIn("model=deepseek/deepseek-flash&amp;period=BTC-1H", html)
+            self.assertIn("三模型一致看涨", html)
+            self.assertNotIn("<small>other</small>", html)
+
+    def test_dashboard_unanimous_directions(self):
+        report = dashboard(Path(__file__).resolve().parents[1] / "outputs/llm/missing.db")
+        for votes in (["UP"]*3, ["DOWN"]*3, ["SKIP"]*3, ["UP"]*2, ["UP"]*4,
+                      ["UP","DOWN","UP"], ["DOWN","DOWN","pending"]):
+            models = [dict(model=str(i), decision=v, latency=None,
+                           status="pending" if v=="pending" else "ok") for i,v in enumerate(votes)]
+            report["games"].append(dict(period="BTC-1H", slug=str(len(report["games"])),
+                                        info={}, models=models, start=NOW, end=NOW+3600))
+        with patch("nas.llm_store.dashboard", return_value=report):
+            html = app.test_client().get("/").get_data(as_text=True)
+        self.assertEqual(html.count("三模型一致看涨"), 1)
+        self.assertEqual(html.count("三模型一致看跌"), 1)
+        self.assertNotIn("location.reload(", html)
 
     def test_v41_reason_length(self):
         for length in (161, 181, 300, 301, 316, 1200):

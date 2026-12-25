@@ -135,6 +135,7 @@ def paper_summary(db, conditions, args):
 
 def dashboard(path=DB, filters=None):
     filters = filters or {}
+    model = filters.get("model", "")
     period = filters.get("period", "")
     days = filters.get("days", "")
     version = filters.get("version", "")
@@ -147,7 +148,7 @@ def dashboard(path=DB, filters=None):
     view = filters.get("view", "")
     if view not in views:
         view = ""
-    result = dict(phase="尚未启动", stats=[], regimes=[], paper=[], games=[], totals={}, versions=[],
+    result = dict(phase="尚未启动", stats=[], regimes=[], paper=[], games=[], totals={}, versions=[], models=[], model="",
                   period=period, days=days, view=view, version="", page=1, pages=1, count=0)
     if not path.exists():
         return result
@@ -160,6 +161,8 @@ def dashboard(path=DB, filters=None):
         if beat and time.time()-beat["updated"] > OPEN_WINDOW_SECONDS + 60:
             result["phase"] = "心跳超时"
         result["versions"] = [r[0] for r in db.execute("SELECT DISTINCT version FROM markets ORDER BY version DESC")]
+        result["models"] = [r[0] for r in db.execute(
+            "SELECT DISTINCT model FROM predictions WHERE model IS NOT NULL ORDER BY model COLLATE NOCASE")]
         conditions = ["1"]
         args = []
         if period:
@@ -175,6 +178,13 @@ def dashboard(path=DB, filters=None):
         bias = "bias" if has_bias(db) else "NULL"
         source = f"""SELECT model,period,version,start,end,status,decision,winner,{bias} AS bias,slug,latency
                      FROM predictions JOIN markets USING(slug) WHERE {' AND '.join(conditions)}"""
+        # Keep the full roster for common trades and disagreements.
+        selected = "1"
+        if model and model in result["models"]:
+            result["model"] = model
+            selected = "model=?"
+            conditions.append(selected)
+            args.append(model)
         result["paper"] = paper_summary(db, conditions, args)
         result["stats"] = db.execute(f"""
             WITH records AS ({source}), games AS ({GROUPS}), roster AS (
@@ -182,7 +192,7 @@ def dashboard(path=DB, filters=None):
             ), runs AS (
                 SELECT *, sum(CASE WHEN status='ok' AND decision='SKIP' THEN 0 ELSE 1 END)
                     OVER (PARTITION BY model,period,version ORDER BY start,slug) AS run
-                FROM records
+                FROM records WHERE {selected}
             ), streaks AS (
                 SELECT *, count(CASE WHEN status='ok' AND decision='SKIP' THEN 1 END)
                     OVER (PARTITION BY model,period,version,run) AS streak FROM runs
@@ -196,8 +206,11 @@ def dashboard(path=DB, filters=None):
                 sum(common) common_n, sum(CASE WHEN common AND decision=winner THEN 1 ELSE 0 END) common_hits,
                 avg(CASE WHEN status='ok' THEN latency END) latency
             FROM compared GROUP BY model,period,version ORDER BY period,version,model""", args).fetchall()
+        if result["model"]:
+            result["performance"] = {key: sum(row[key] for row in result["stats"])
+                                     for key in ("hits", "settled", "skips", "total")}
         result["regimes"] = db.execute(f"""
-            WITH records AS ({source}), ranked AS (
+            WITH records AS ({source} AND {selected}), ranked AS (
                 SELECT slug, json_extract(json_extract(prompt,'$[1].content'),
                     CASE period WHEN 'BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
                                 ELSE '$.context.environment.4h.atr_ratio_percentile_30d' END) AS pct
@@ -208,6 +221,13 @@ def dashboard(path=DB, filters=None):
             FROM records JOIN ranked USING(slug) WHERE pct IS NOT NULL
             GROUP BY model,period,version,band ORDER BY period,version,model,band""", args).fetchall()
         grouped = f"WITH records AS ({source}), games AS ({GROUPS})"
+        if result["model"]:
+            grouped = f"""WITH records AS ({source}), all_games AS ({GROUPS}), games AS (
+                SELECT slug,g.start,g.period,g.winner,ups,downs,1 AS attempts,
+                    (status='ok' AND decision='SKIP') AS skips,
+                    (status NOT IN ('ok','pending')) AS errors
+                FROM all_games g JOIN records USING(slug)
+                WHERE {selected})"""
         where = views.get(view, "1")
         result["totals"] = db.execute(grouped+f"""
             SELECT count(*) n,count(winner) done,sum(ups>0 AND downs>0) split,

@@ -55,7 +55,6 @@ def snapshot():
                 gates=gates,rounds=rounds,stats=stats)
 
 
-@app.get("/")
 @app.get("/status")
 def page():
     return render_template("status.html", reports_version=REPORTS_VERSION)
@@ -75,6 +74,7 @@ def health():
     return jsonify(status="ok")
 
 
+@app.get("/")
 @app.get("/llm")
 def llm_page():
     from nas.llm_store import dashboard
