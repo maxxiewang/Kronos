@@ -16,6 +16,12 @@ chmod 600 predict.env
 chmod 700 predict-secrets
 ```
 
+执行器通过外部 Docker 网络 `hermes-network` 访问 `http://mihomo:7890`。合并部署时将执行器的代理环境变量和 networks 一并复制，已有的顶层 mihomo 网络定义可复用。代理环境变量也可能影响 RPC。更改 Compose 后只需重建执行器容器，无需更新镜像。预演时可在容器内检查代理选择和公开接口连通性，预期输出为 True 和 200。此检查不验证交易权限。
+
+```sh
+python -c 'import requests as r; u="https://api.predict.fun/cdn-cgi/trace"; print(r.utils.get_environ_proxies(u).get("https")=="http://mihomo:7890", r.get(u,timeout=10).status_code)'
+```
+
 在 NAS 上填写 predict.env。先用 PREDICT_LIVE=0 和 [开发者 API Key](https://developers.predict.fun) 预演。预演只读市场，使用单独的 preview.sqlite3。实盘需在 PREDICT_ACCOUNT 填 [Predict Account 地址](https://predict.fun/portfolio)，将该账户对应的 Privy 钱包私钥单独保存在 predict-secrets/privy_key 纯文本文件内，权限设为 600。不要发送私钥、提交 Git、写进 llm.env 或交给 Web 和模型容器。优先使用独立小额账户。核对 [官方登录说明](https://dev.predict.fun/trading/authentication)、账户 USDT 余额与 [Legacy 授权](https://dev.predict.fun/legacy/trading/approvals)。可选填 PREDICT_RPC_URL 指向 BNB 主网 RPC。
 
 ```sh
