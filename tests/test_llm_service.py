@@ -16,6 +16,20 @@ NOW = int(time.time()) // 14400 * 14400
 
 
 class Fixture(MarketFeeds):
+    def get(self, url, params):
+        if url not in ("https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"):
+            raise AssertionError(url)
+        assert params["symbol"] == "BTCUSDT" and 0 < params["limit"] <= 1000
+        step = {"1h": 3600000, "15m": 900000}[params["interval"]]
+        end = params["endTime"]+1
+        rows = []
+        for t in range(end-step*params["limit"], end, step):
+            price = 60000+(t-1798099200000)//3600000
+            volume = 80 if step == 3600000 else 20
+            rows.append([t, price, price+2, price-2, price+1, volume, t+step-1,
+                         price*volume, 30, volume/4])
+        return rows
+
     def futures(self, path, **params):
         end = params["endTime"]
         if "funding" in path:
@@ -50,7 +64,7 @@ class ServiceTests(unittest.TestCase):
             models = configured_models()
             self.assertEqual(len(models), 4)
             market = Fixture().current_market("PREDICT-BTC-1H", NOW)
-            messages = messages_for(market, Fixture().context(NOW))
+            messages = messages_for(market, Fixture().context(NOW, period=pf.HOUR))
             content = json.dumps(dict(bias="DOWN", decision="SKIP", confidence=None, reason="冲突"), ensure_ascii=False)
             events = [
                 {"choices":[{"delta":{"reasoning_content":"private"}}]},
@@ -88,7 +102,7 @@ class ServiceTests(unittest.TestCase):
     @patch("nas.llm_worker.requests.post")
     def test_ccapi(self, post, clock):
         market = Fixture().current_market("PREDICT-BTC-1H", NOW)
-        messages = messages_for(market, Fixture().context(NOW))
+        messages = messages_for(market, Fixture().context(NOW, period=pf.HOUR))
         with self.assertLogs(level="WARNING"):
             self.assertEqual(len(configured_models()), 2)
         with self.assertRaises(ValueError):
@@ -143,7 +157,7 @@ class ServiceTests(unittest.TestCase):
         for field, invalid in (("ema20", [1, 2, 3]), ("histogram", [1]*4),
                                ("signal", [float("nan")]*4), ("macd_cross_signal_at_T", "up"),
                                ("consecutive_higher_lows", 3)):
-            s = feeds.context(NOW)
+            s = feeds.context(NOW, period=pf.HOUR)
             s["indicators"]["1h"][field] = invalid
             with self.subTest(field=field), self.assertRaises(ValueError):
                 messages_for(market, s)
@@ -167,13 +181,13 @@ class ServiceTests(unittest.TestCase):
 
     def test_missing_feature_stops_before_gateway(self):
         feeds = Fixture()
-        snapshot = feeds.context(NOW)
-        del snapshot["taker_buy_pct"]["1h"]
+        snapshot = feeds.context(NOW, period=pf.HOUR)
+        del snapshot["spot_taker_buy_pct"]["1h"]
         with patch.object(feeds, "context", return_value=snapshot), patch("nas.llm_worker.requests.post") as post:
-            with self.assertRaises(KeyError):
+            with self.assertLogs(level="WARNING"):
                 db = Mock()
                 db.execute.return_value.fetchone.return_value = None
-                tick(db, feeds, ["offline"], NOW)
+                self.assertIn(pf.HOUR, tick(db, feeds, ["offline"], NOW, predict_fun=False))
             post.assert_not_called()
 
     def test_exact_json_block(self):

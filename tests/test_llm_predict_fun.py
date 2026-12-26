@@ -111,7 +111,7 @@ class PredictFunTests(unittest.TestCase):
                 self.assertEqual(client.return_value.book.call_count, 2)
             self.assertEqual(feeds.session.get.call_count, 2)
             self.assertEqual(dict(db.execute("SELECT period,version FROM markets")),
-                             {pf.HOUR: "btc-v4.4-1h", pf.PERIOD: "btc-v4.2"})
+                             {pf.HOUR: "btc-v4.5-1h", pf.PERIOD: "btc-v4.2"})
             prompts = {r["period"]:json.loads(r["prompt"]) for r in db.execute("SELECT * FROM markets")}
             self.assertEqual(set(prompts),{pf.HOUR,pf.PERIOD})
             self.assertIn("Atlas",prompts[pf.PERIOD][0]["content"])
@@ -124,7 +124,7 @@ class PredictFunTests(unittest.TestCase):
                 self.assertEqual(set(context["indicators"]), set(counts))
             def last(period):
                 return json.loads(prompts[period][1]["content"])["context"]["bars_oldest_first"]["4h"][-1]
-            self.assertEqual(last(pf.HOUR),last(pf.PERIOD))
+            self.assertEqual(last(pf.HOUR), [59996,60001,59994,60000,320])
             self.assertEqual(last(pf.PERIOD)[:4], [49996,50001,49994,50000])
             with patch("nas.llm_worker.time.time", return_value=START+18000):
                 settle(db, feeds, START+18000)
@@ -190,20 +190,31 @@ class PredictFunTests(unittest.TestCase):
                 current.assert_called_once_with(pf.HOUR,opening)
                 self.assertNotIn("5m", [call.args[0] for call in bars.call_args_list])
 
-    def test_hourly_input_from_full_snapshot_keeps_four_hour_data_intact(self):
+    def test_hourly_spot_and_four_hour_perpetual_are_not_interchangeable(self):
         feeds = Fixture()
-        snapshot = Shifted().context(START)
+        snapshot = feeds.context(START, period=pf.HOUR)
+        perpetual = Shifted().context(START)
+        hour = feeds.current_market(pf.HOUR, START)
         four = feeds.current_market(pf.PERIOD, START)
-        original = messages_for(four, snapshot)
-        hourly = messages_for(feeds.current_market(pf.HOUR, START), snapshot)
-        context = json.loads(hourly[1]["content"])["context"]
-        for key in ("bars_oldest_first", "indicators"):
-            self.assertNotIn("5m", context[key])
-        self.assertEqual(context["bars_oldest_first"]["4h"], snapshot["bars_oldest_first"]["4h"][-12:])
-        self.assertEqual(snapshot["indicators"]["4h"]["consecutive_higher_lows"], 17)
-        self.assertEqual(context["indicators"]["4h"], dict(snapshot["indicators"]["4h"],
-                                                          consecutive_higher_lows=11))
-        self.assertEqual(messages_for(four, snapshot), original)
+        for market, wrong in ((hour, perpetual), (four, snapshot)):
+            with self.assertRaisesRegex(ValueError, "primary market data source"):
+                messages_for(market, wrong)
+        hourly = messages_for(hour, snapshot)
+        self.assertNotIn("er12", json.dumps(hourly).lower())
+        self.assertNotIn("funding_percentile_7d", json.dumps(hourly))
+        self.assertIn("ER12", messages_for(four, perpetual)[0]["content"])
+        self.assertIn("funding_percentile_7d", perpetual)
+        self.assertEqual(snapshot["source"], "Binance Spot BTCUSDT")
+        self.assertEqual(snapshot["perp_source"], "Binance USD-M BTCUSDT")
+        self.assertEqual(snapshot["bars_oldest_first"]["1h"][-1], [59999,60001,59997,60000,80])
+        self.assertEqual(snapshot["bars_oldest_first"]["15m"][-1], [59999,60001,59997,60000,20])
+        self.assertAlmostEqual(snapshot["indicators"]["1h"]["ema50"][-1], 59975.5, places=4)
+        self.assertAlmostEqual(snapshot["vwap_deviation_24h_pct"], 100*(60000/59987.5-1), places=4)
+        self.assertEqual(snapshot["indicators"]["4h"]["consecutive_higher_lows"], 11)
+        self.assertEqual(perpetual["indicators"]["4h"]["consecutive_higher_lows"], 17)
+        self.assertEqual(snapshot["last_settled_funding_pct"], 0.01)
+        self.assertIn("atr_ratio_percentile_30d", snapshot["environment"]["1h"])
+        self.assertEqual(snapshot["oi_change_pct"], perpetual["oi_change_pct"])
 
     def test_hourly_taker_buy_uses_volume_weighted_quarters(self):
         feeds = Fixture()
@@ -215,8 +226,61 @@ class PredictFunTests(unittest.TestCase):
                 frame.loc[frame.index[-1], ["volume", "buy"]] = [30, 3]
             return frame
         with patch.object(feeds, "bars", side_effect=bars):
-            context = feeds.context(START, include_5m=False)
-        self.assertEqual(context["taker_buy_pct"], {"15m":10, "1h":35, "4h":51.67})
+            context = feeds.context(START, period=pf.HOUR)
+        self.assertEqual(context["perp_taker_buy_pct"], {"15m":10, "1h":35, "4h":51.67})
+        self.assertEqual(context["spot_taker_buy_pct"], {"15m":25, "1h":25, "4h":25})
+
+    def test_hourly_spot_requests_and_short_funding_window(self):
+        feeds = Fixture()
+        with patch.object(feeds, "get", wraps=feeds.get) as spot, \
+                patch.object(feeds, "futures", wraps=feeds.futures) as perp:
+            feeds.context(START, period=pf.HOUR)
+        self.assertEqual([c.args[1] for c in spot.call_args_list], [
+            dict(symbol="BTCUSDT", interval="1h", limit=720, endTime=(START-720*3600)*1000-1),
+            dict(symbol="BTCUSDT", interval="1h", limit=720, endTime=START*1000-1),
+            dict(symbol="BTCUSDT", interval="15m", limit=200, endTime=START*1000-1)])
+        self.assertEqual([c.kwargs["interval"] for c in perp.call_args_list if "interval" in c.kwargs], ["15m"])
+        self.assertEqual(perp.call_args.kwargs, dict(startTime=(START-8*3600)*1000, endTime=START*1000))
+
+    def test_spot_failure_does_not_substitute_perpetual_or_block_four_hour(self):
+        feeds = Fixture()
+        db = Mock()
+        db.execute.return_value.fetchone.return_value = None
+        with patch.object(feeds, "get", side_effect=OSError("spot offline")) as spot, \
+                patch("nas.llm_worker.reserve", return_value=None) as reserve, self.assertLogs(level="WARNING"):
+            phase = tick(db, feeds, ["m"], START)
+            self.assertIn(pf.HOUR, phase)
+            self.assertNotIn(pf.PERIOD, phase)
+            self.assertEqual(spot.call_count, 2)
+            reserve.assert_called_once()
+            self.assertEqual(reserve.call_args.args[1]["strategy"], pf.PERIOD)
+
+    def test_inconsistent_or_unclosed_spot_candle_rejected(self):
+        feeds = Fixture()
+        original = feeds.get
+        for field, error in ((6, RuntimeError), (5, ValueError)):
+            def bad_spot(url, params):
+                rows = original(url, params)
+                if params["interval"] == "15m":
+                    rows[-1][field] += 1
+                return rows
+            with self.subTest(field=field), patch.object(feeds, "get", side_effect=bad_spot), \
+                    self.assertRaises(error):
+                feeds.context(START, period=pf.HOUR)
+
+    def test_hourly_validation_rejects_mixed_inputs(self):
+        feeds = Fixture()
+        market = feeds.current_market(pf.HOUR, START)
+        for extra in ("er12", "funding_percentile_7d", "perp_taker_buy_pct", "spot_taker_buy_pct"):
+            context = feeds.context(START, period=pf.HOUR)
+            if extra == "er12":
+                context["environment"]["4h"]["er12"] = .4
+            elif extra == "funding_percentile_7d":
+                context[extra] = 88
+            else:
+                context[extra]["1h"] = 101
+            with self.subTest(field=extra), self.assertRaises(ValueError):
+                messages_for(market, context)
 
     def test_failed_discovery_does_not_fall_back_to_other_venue(self):
         feeds=Shifted()

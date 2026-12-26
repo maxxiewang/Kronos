@@ -207,7 +207,7 @@ def dashboard(path=DB, filters=None, *, section="full"):
                     SELECT slug, json_extract(json_extract(prompt,'$[1].content'),
                         CASE period WHEN 'PREDICT-BTC-1H' THEN '$.context.environment.1h.atr_ratio_percentile_30d'
                                     ELSE '$.context.environment.4h.atr_ratio_percentile_30d' END) AS pct
-                    FROM markets WHERE version IN ('btc-v4','btc-v4.1','btc-v4.2','btc-v4.3-1h','btc-v4.4-1h')
+                    FROM markets WHERE version IN ('btc-v4','btc-v4.1','btc-v4.2','btc-v4.3-1h','btc-v4.4-1h','btc-v4.5-1h')
                         AND slug IN (SELECT slug FROM records)
                 )
                 SELECT model,period,version,CASE WHEN pct<25 THEN 0 WHEN pct<75 THEN 1 ELSE 2 END band,

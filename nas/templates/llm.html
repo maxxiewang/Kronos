@@ -272,7 +272,7 @@ main{padding:8px 10px 20px}
 <details class="panel guide">
 <summary>Predict.fun 如何结算？　模型出手和模拟盈亏怎么算？</summary>
 <p>BTC 1H 按 Binance 现货 BTC/USDT 对应小时线的开盘价和收盘价判定。BTC 4H 按 UTC 00、04、08、12、16、20 时开盘，主要依据 Atlas BTC/USDT 起止价。两者均为持平判涨。</p>
-<p>只认 Predict.fun 对应市场公布的胜方。到期未确认的继续等待。Binance 永续 K 线只供模型分析。模型表现按每次 50¢ 买入 1 份计算基准盈亏。</p>
+<p>只认 Predict.fun 对应市场公布的胜方。到期未确认的继续等待。1H 从 btc-v4.5-1h 起使用 Binance 现货 K 线，4H 继续使用永续 K 线。模型表现按每次 50¢ 买入 1 份计算基准盈亏。</p>
 <p>配置行情密钥后，各模型出手时单独记录当时盘口，按价格从低到高模拟买入，余款取消。手动 FAK 试算不改变持仓。模拟不含手续费和真实撮合延迟，未提供最小单量时无法核验该限制。</p>
 </details>
 <h2>模型表现</h2>

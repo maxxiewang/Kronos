@@ -194,7 +194,6 @@ def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=True):
         return
     opening = now // 3600 * 3600
     failed = []
-    snapshot = None
     for period, duration in pf.DURATIONS.items():
         if opening % duration or (period == pf.PERIOD and not predict_fun):
             continue
@@ -205,14 +204,18 @@ def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=True):
             if not market or market["start"] != opening or market["strategy"] != period:
                 raise ValueError("Predict.fun round not active")
         except Exception as exc:
-            failed.append(period)
+            failed.append(period + " 场次")
             logging.warning("discovery %s: %s", period, type(exc).__name__)
             continue
-        # Dispatch 1H without waiting for the 5m bars needed only by 4H.
-        if snapshot is None:
-            snapshot = feeds.context(opening, include_5m=False)
-        context = feeds.with_5m(snapshot) if period == pf.PERIOD else snapshot
-        messages = reserve(db, market, messages_for(market, context), models)
+        # The two rounds share a boundary but use different primary markets.
+        try:
+            context = feeds.context(opening, period=period)
+            messages = messages_for(market, context)
+        except Exception as exc:
+            failed.append(period + " 行情")
+            logging.warning("context %s: %s", period, type(exc).__name__)
+            continue
+        messages = reserve(db, market, messages, models)
         if messages:
             batch = [(market, messages)]
             if pool is None:
@@ -221,7 +224,7 @@ def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=True):
             else:
                 jobs.update(submit(pool, batch, models))
     if failed:
-        return "未能获取市场 · " + ", ".join(failed)
+        return "等待重试 · " + ", ".join(failed)
 
 
 def public_feeds():
