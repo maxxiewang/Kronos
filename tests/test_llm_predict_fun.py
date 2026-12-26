@@ -110,11 +110,18 @@ class PredictFunTests(unittest.TestCase):
                 self.assertEqual(post.call_count, 2)
                 self.assertEqual(client.return_value.book.call_count, 2)
             self.assertEqual(feeds.session.get.call_count, 2)
+            self.assertEqual(dict(db.execute("SELECT period,version FROM markets")),
+                             {pf.HOUR: "btc-v4.4-1h", pf.PERIOD: "btc-v4.2"})
             prompts = {r["period"]:json.loads(r["prompt"]) for r in db.execute("SELECT * FROM markets")}
             self.assertEqual(set(prompts),{pf.HOUR,pf.PERIOD})
             self.assertIn("Atlas",prompts[pf.PERIOD][0]["content"])
             self.assertIn("Binance 现货",prompts[pf.HOUR][0]["content"])
             self.assertNotIn("Polymarket",str(prompts))
+            for period, counts in [(pf.HOUR, {"15m":16, "1h":24, "4h":12}),
+                                   (pf.PERIOD, {"5m":12, "15m":16, "1h":24, "4h":18})]:
+                context = json.loads(prompts[period][1]["content"])["context"]
+                self.assertEqual({k:len(v) for k,v in context["bars_oldest_first"].items()}, counts)
+                self.assertEqual(set(context["indicators"]), set(counts))
             def last(period):
                 return json.loads(prompts[period][1]["content"])["context"]["bars_oldest_first"]["4h"][-1]
             self.assertEqual(last(pf.HOUR),last(pf.PERIOD))
@@ -177,9 +184,39 @@ class PredictFunTests(unittest.TestCase):
             db=Mock()
             db.execute.return_value.fetchone.return_value=None
             with patch.object(feeds,"current_market",wraps=feeds.current_market) as current, \
+                    patch.object(feeds,"bars",wraps=feeds.bars) as bars, \
                     patch("nas.llm_worker.reserve",return_value=None):
                 tick(db,feeds,["m"],opening,predict_fun=enabled)
                 current.assert_called_once_with(pf.HOUR,opening)
+                self.assertNotIn("5m", [call.args[0] for call in bars.call_args_list])
+
+    def test_hourly_input_from_full_snapshot_keeps_four_hour_data_intact(self):
+        feeds = Fixture()
+        snapshot = Shifted().context(START)
+        four = feeds.current_market(pf.PERIOD, START)
+        original = messages_for(four, snapshot)
+        hourly = messages_for(feeds.current_market(pf.HOUR, START), snapshot)
+        context = json.loads(hourly[1]["content"])["context"]
+        for key in ("bars_oldest_first", "indicators"):
+            self.assertNotIn("5m", context[key])
+        self.assertEqual(context["bars_oldest_first"]["4h"], snapshot["bars_oldest_first"]["4h"][-12:])
+        self.assertEqual(snapshot["indicators"]["4h"]["consecutive_higher_lows"], 17)
+        self.assertEqual(context["indicators"]["4h"], dict(snapshot["indicators"]["4h"],
+                                                          consecutive_higher_lows=11))
+        self.assertEqual(messages_for(four, snapshot), original)
+
+    def test_hourly_taker_buy_uses_volume_weighted_quarters(self):
+        feeds = Fixture()
+        original = feeds.bars
+        def bars(key, end, count):
+            self.assertNotEqual(key, "5m")
+            frame = original(key, end, count)
+            if key == "15m":
+                frame.loc[frame.index[-1], ["volume", "buy"]] = [30, 3]
+            return frame
+        with patch.object(feeds, "bars", side_effect=bars):
+            context = feeds.context(START, include_5m=False)
+        self.assertEqual(context["taker_buy_pct"], {"15m":10, "1h":35, "4h":51.67})
 
     def test_failed_discovery_does_not_fall_back_to_other_venue(self):
         feeds=Shifted()

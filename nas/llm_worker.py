@@ -9,7 +9,7 @@ import requests
 
 from nas import llm_paper, llm_predict_fun as pf
 from nas.llm_context import MarketFeeds
-from nas.llm_input import VERSION, messages_for
+from nas.llm_input import VERSIONS, messages_for
 from nas.llm_response import ERRORS, validate
 from nas.llm_limits import MODEL_TIMEOUT_SECONDS, OPEN_WINDOW_SECONDS
 from nas.llm_store import encode, open_store
@@ -130,8 +130,10 @@ def predict(model, messages, market):
     return status, decision, confidence, reason, received, round(received-start, 2), quote, response, bias
 
 
-def reserve(db, market, messages, models, version=VERSION):
+def reserve(db, market, messages, models, version=None):
     slug = market["slug"]
+    if version is None:
+        version = VERSIONS[market["strategy"]]
     # Commit reservations before any network call. A restart never resends a paid request.
     with db:
         inserted = db.execute("INSERT OR IGNORE INTO markets VALUES(?,?,?,?,?,?,?,NULL)",
@@ -206,10 +208,11 @@ def tick(db, feeds, models, now, *, pool=None, jobs=None, predict_fun=True):
             failed.append(period)
             logging.warning("discovery %s: %s", period, type(exc).__name__)
             continue
-        # The two tasks may share inputs only at exactly the same boundary.
+        # Dispatch 1H without waiting for the 5m bars needed only by 4H.
         if snapshot is None:
-            snapshot = feeds.context(opening)
-        messages = reserve(db, market, messages_for(market, snapshot), models)
+            snapshot = feeds.context(opening, include_5m=False)
+        context = feeds.with_5m(snapshot) if period == pf.PERIOD else snapshot
+        messages = reserve(db, market, messages_for(market, context), models)
         if messages:
             batch = [(market, messages)]
             if pool is None:
@@ -232,9 +235,9 @@ def public_feeds():
 def main():
     logging.basicConfig(level=logging.INFO)
     models = configured_models()
-    logging.info("Predict.fun BTC 1H%s · %s · depth=%s",
-                    " / 4H" if os.getenv("PREDICT_FUN_4H","1") == "1" else "", VERSION,
-                    "enabled" if os.getenv("PREDICT_FUN_API_KEY","").strip() else "disabled")
+    four = f" / 4H {VERSIONS[pf.PERIOD]}" if os.getenv("PREDICT_FUN_4H","1") == "1" else ""
+    logging.info("Predict.fun BTC 1H %s%s · depth=%s", VERSIONS[pf.HOUR], four,
+                 "enabled" if os.getenv("PREDICT_FUN_API_KEY","").strip() else "disabled")
     db, feeds = open_store(), public_feeds()
     with db:
         db.execute("""UPDATE predictions SET status='interrupted' WHERE status='pending'

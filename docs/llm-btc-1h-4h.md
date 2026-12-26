@@ -5,7 +5,7 @@
 ## 从旧版升级
 
 - 先停止旧的 predict-executor，再同步升级 LLM Worker、Kronos Worker、Web 和 1H 执行器。使用合并部署时，更新已有服务使用的镜像并重新创建容器。使用单独的源码构建时，还需同步 nas/ 并重建 LLM 镜像。请移除旧版 predict-fix Python 文件覆盖挂载，保留数据、密钥和网络挂载。保留 outputs/llm、outputs/predict-live 和 state，不需要清库。
-- 服务启动后确认 LLM Worker 输出 `Predict.fun BTC 1H / 4H · btc-v4.2`。两周期每天分别最多 24 和 6 场，三模型共最多 90 次请求。原 `PREDICT_FUN_4H=0` 仍会关闭新 4H 预测，默认启用。
+- 服务启动后确认 LLM Worker 输出 `Predict.fun BTC 1H btc-v4.4-1h / 4H btc-v4.2`。两周期每天分别最多 24 和 6 场，三模型共最多 90 次请求。原 `PREDICT_FUN_4H=0` 仍会关闭新 4H 预测，默认启用。
 - 公开场次、方向预测和官方结算无需行情密钥。盘口由各 Worker 自己读取 `PREDICT_FUN_API_KEY`。仅给执行器配置 predict.env 不会把密钥传给其他容器。要启用盘口模拟，给 llm-worker 使用的 llm.env 或独立部署的 nas/.env 单独配置行情密钥。若还需 Kronos 状态页盘口，可另给 kronos-worker 配置同名变量。无需把私钥或整个 predict.env 提供给预测服务。
 - 仅有 1H 实盘执行器。已启用实盘时，重启后将使用新产生的 Predict.fun 1H 共识。确认交易模式后再启动，详见 [执行器说明](predict-live.md)。4H 不会自动下实盘单。
 
@@ -40,7 +40,7 @@ docker compose -f nas/llm.compose.yaml up -d --build web
 
 CCAPI 按 [ccapi.us API 文档](https://ccapi.us/docs/api/) 使用独立 Bearer 密钥和 Chat Completions 接口。确认账户属于 ccapi.us 后，在 nas/.env 的 CCAPI_API_KEY 填入该站专用令牌即可启用 gpt-6.2-sol。密钥分组决定可用模型和价格，见[实时目录](https://ccapi.us/api/geo/catalog/gpt)。留空则跳过。启用后该第三方网关会收到与其他模型相同的提示词和行情。
 
-百炼默认使用北京地域在线推理地址。默认启用腾讯云的 deepseek/deepseek-flash 和 glm-5.3-flash。DASHSCOPE_MODELS 留空时，百炼即使存在密钥也不会发起请求。也可以使用百炼控制台显示的业务空间专属地址，保留 /compatible-mode/v1。参见[百炼 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/)。各网关共享同一场次的 V4.2 消息、模型默认思考设置和截止时间。百炼请求采用流式传输，仅拼接最终回答并保存用量，缺少完成标志的响应不计入命中率。仅修改 .env 后也需重新创建独立 LLM Worker 才能加载新配置。
+百炼默认使用北京地域在线推理地址。默认启用腾讯云的 deepseek/deepseek-flash 和 glm-5.3-flash。DASHSCOPE_MODELS 留空时，百炼即使存在密钥也不会发起请求。也可以使用百炼控制台显示的业务空间专属地址，保留 /compatible-mode/v1。参见[百炼 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/)。各网关共享同一场次的消息、模型默认思考设置和截止时间。百炼请求采用流式传输，仅拼接最终回答并保存用量，缺少完成标志的响应不计入命中率。仅修改 .env 后也需重新创建独立 LLM Worker 才能加载新配置。
 
 ```sh
 docker compose -f nas/llm.compose.yaml --profile predict up -d --build worker
@@ -48,9 +48,9 @@ docker compose -f nas/llm.compose.yaml logs -f worker
 docker compose -f nas/llm.compose.yaml stop worker
 ```
 
-## btc-v4.2 方向倾向与出手决策
+## 方向倾向与出手决策
 
-沿用 V3 行情、默认思考模式和网关配置。一次调用返回 bias、decision、confidence 和 reason。bias 为被要求二选一时的 UP 或 DOWN 倾向，decision 只能等于 bias 或 SKIP。优势较小但有可靠依据且符合目标周期时可以出手，不要求所有指标一致。缺少方向依据、多空基本平衡或主要靠猜测时放弃。提示要求依据不超过 300 字。超长文本保留完整依据，在网页折叠显示，不影响有效决策。依据缺失、非字符串或空白仍判异常。旧版因超长被拒的记录仅补充原因，不追溯改变统计或补录盘口。confidence 描述方向倾向，可以为空，不设出手阈值或放弃配额。缺失方向、方向冲突均为格式异常。放弃不请求盘口。
+1H（btc-v4.4-1h）和 4H（btc-v4.2）沿用相同的回答格式、默认思考模式和网关配置。一次调用返回 bias、decision、confidence 和 reason。bias 为被要求二选一时的 UP 或 DOWN 倾向，decision 只能等于 bias 或 SKIP。优势较小但有可靠依据且符合目标周期时可以出手，不要求所有指标一致。缺少方向依据、多空基本平衡或主要靠猜测时放弃。提示要求依据不超过 300 字。超长文本保留完整依据，在网页折叠显示，不影响有效决策。依据缺失、非字符串或空白仍判异常。旧版因超长被拒的记录仅补充原因，不追溯改变统计或补录盘口。confidence 描述方向倾向，可以为空，不设出手阈值或放弃配额。缺失方向、方向冲突均为格式异常。放弃不请求盘口。
 
 Worker 启动时为旧 predictions 表新增可空的 bias 列。旧记录不回填，按模型、周期、版本分开统计。只读 Web 也能读取迁移前的库。
 
@@ -60,15 +60,15 @@ Worker 启动时为旧 predictions 表新增可空的 bias 列。旧记录不回
 
 ## V3 起沿用的行情口径
 
-自 btc-v3 起，原 latest 单点字段改为 indicators。5m、15m、1h、4h 各自按 T-3、T-2、T-1、T 提供最近四根已收盘 K 线的指标。T 是本场开盘前最后一根。先用完整预热窗口计算，再截取末四项。相对成交量逐根除以前 20 根均量，不包含本根。
+自 btc-v3 起，原 latest 单点字段改为 indicators。各输入周期按 T-3、T-2、T-1、T 提供最近四根已收盘 K 线的指标。T 是本场开盘前最后一根。先用完整预热窗口计算，再截取末四项。相对成交量逐根除以前 20 根均量，不包含本根。
 
 MACD 采用 EMA12 减 EMA26，信号线为 MACD 的 EMA9，柱值为两者之差，不乘 2。EMA20 对 EMA50、MACD 对信号线各有一个最新交叉字段。按展示精度，前差值小于等于零、最新差值大于零记 up，反之记 down，其余为 none。consecutive_higher_lows 只统计输入窗口末尾连续严格抬高的低点次数，遇相等或下降即停止。旧版记录保留原版本，按版本独立统计。
 
-- 每个 UTC 整点起的 240 秒内查询 Predict.fun BTC 1H 场次。UTC 00、04、08、12、16、20 时同时查询 4H。不开历史补预测。两个周期同时发现时共用一个行情快照，模型并发请求，最多同时 10 个请求。保持模型默认思考模式，每个模型须在开盘后 240 秒内发出请求，独立等待时间从请求发出起算。nas/.env 中 LLM_MODEL_TIMEOUT_SECONDS 默认 600 秒，连接超时最多 30 秒。达到等待上限或场次结束时仍未收到的结果标为超时，不计入成绩。实时 Worker 在后台并发请求，每轮单独写入已完成结果，继续更新心跳、探测其他场次和查询结算。读取超时限制网络空闲时间，迟到的响应即使返回也不入分。
-- 输入为 Binance BTCUSDT 永续已收盘的 5m、15m、1h、4h 各 12、16、24、18 根 OHLCV，按时间正序。4h 从本次开盘向前聚合。技术指标含 EMA20/50、RSI14、MACD 12/26/9、ATR14、相对前 20 根均量。
-- 16 个附加数值含 15m、1h、4h 主动买入占比及 OI 变化率，最近已结算资金费率和 7 天分位，4h、24h 区间位置，24h VWAP 偏离，1h、4h 的 ATR/收盘价过去 30 天分位及 ER12，1h 成交量过去 30 天分位。OI 最多滞后 5 分钟。分位使用百分制，ER 在 0 到 1 之间。
+- 每个 UTC 整点起的 240 秒内查询 Predict.fun BTC 1H 场次。UTC 00、04、08、12、16、20 时同时查询 4H。不开历史补预测。两个周期同时发现时共用同一时点的 15m、1h 和 4h 行情。1H 可先发送，4H 单独补取 5m 行情。模型并发请求，最多同时 10 个请求。保持模型默认思考模式，每个模型须在开盘后 240 秒内发出请求，独立等待时间从请求发出起算。nas/.env 中 LLM_MODEL_TIMEOUT_SECONDS 默认 600 秒，连接超时最多 30 秒。达到等待上限或场次结束时仍未收到的结果标为超时，不计入成绩。实时 Worker 在后台并发请求，每轮单独写入已完成结果，继续更新心跳、探测其他场次和查询结算。读取超时限制网络空闲时间，迟到的响应即使返回也不入分。
+- 输入为 Binance BTCUSDT 永续已收盘行情，按时间正序。1H 输入含 15m、1h、4h 各 16、24、12 根 OHLCV，共 52 根。4h 背景覆盖最近 48 小时，连续低点抬高次数只统计这 12 根之间的变化，EMA、ATR 等指标仍使用完整预热历史。独立的 4H 输入保留 5m、15m、1h、4h 各 12、16、24、18 根及对应指标，共 70 根。4h 从本次开盘向前聚合。技术指标含 EMA20/50、RSI14、MACD 12/26/9、ATR14、相对前 20 根均量。
+- 16 个附加数值含 15m、1h、4h 主动买入占比及 OI 变化率，最近已结算资金费率和 7 天分位，4h、24h 区间位置，24h VWAP 偏离，1h、4h 的 ATR/收盘价过去 30 天分位及 ER12，1h 成交量过去 30 天分位。1H 用最近 1、4、16 根 15m K 线分别汇总主动买入量和总成交量后相除。4H 仍用 5m K 线计算。OI 独立按 5 分钟采样，最多滞后 5 分钟。分位使用百分制，ER 在 0 到 1 之间。
 - 模型仅看到任务时间、市场标识、结算来源和行情，不提供盘口、历史战绩或工具。模型不接收本场参考价格。两周期都只使用 Predict.fun 公布的官方胜方。
-- 保存位置为 outputs/llm/btc_1h_4h.sqlite3。markets 保存场次、版本、完整请求消息和官方胜方，predictions 保存模型、响应、耗时、返回后查询到的方向盘口和状态。修改特征或提示词时同步更新 nas/llm_input.py 的 VERSION。
+- 保存位置为 outputs/llm/btc_1h_4h.sqlite3。markets 保存场次、版本、完整请求消息和官方胜方，predictions 保存模型、响应、耗时、返回后查询到的方向盘口和状态。修改特征或提示词时同步更新 nas/llm_input.py 的 VERSIONS 中对应周期的版本。
 - 每场请求前持久化占位。进程重启会将未完成项标为 interrupted，不重发。超时、无效响应和接口错误单列。命中率分母仅含已结算的有效方向决策。预测服务本身不提交交易。
 
 ## 离线验证

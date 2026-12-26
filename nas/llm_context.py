@@ -6,7 +6,8 @@ import pandas as pd
 
 from nas.feeds import BINANCE, BINANCE_FALLBACK, Feeds
 
-COUNTS = {"5m": 12, "15m": 16, "1h": 24, "4h": 18}
+SHARED_COUNTS = {"15m": 16, "1h": 24, "4h": 18}
+COUNTS = {"5m": 12, **SHARED_COUNTS}
 
 
 def percentile(series):
@@ -57,15 +58,29 @@ def indicators(frame):
     return history, atr / c
 
 
+def candle_features(frame, count):
+    rows = frame[["open", "high", "low", "close", "volume"]].tail(count).values.tolist()
+    history, atr_ratio = indicators(frame)
+    history["consecutive_higher_lows"] = rising_lows(rows)
+    return rows, history, atr_ratio
+
+
+def taker_buy_pct(frame, *, bars_per_15m):
+    ratios = {}
+    for name, quarters in (("15m", 1), ("1h", 4), ("4h", 16)):
+        bars = frame.tail(quarters * bars_per_15m)
+        ratios[name] = round(100*bars.buy.sum()/bars.volume.sum(), 2)
+    return ratios
+
+
 def build(frames, oi, funding):
     result = {"source": "Binance USD-M BTCUSDT", "columns": "open high low close volume",
               "bars_oldest_first": {}, "indicator_offsets": list(OFFSETS),
               "indicators": {}, "environment": {}}
-    for key, count in COUNTS.items():
+    for key, count in SHARED_COUNTS.items():
         frame = frames[key]
-        result["bars_oldest_first"][key] = frame[["open", "high", "low", "close", "volume"]].tail(count).values.tolist()
-        history, atr_ratio = indicators(frame)
-        history["consecutive_higher_lows"] = rising_lows(result["bars_oldest_first"][key])
+        rows, history, atr_ratio = candle_features(frame, count)
+        result["bars_oldest_first"][key] = rows
         result["indicators"][key] = history
         if key in ("1h", "4h"):
             prices = frame.close.tail(13)
@@ -82,10 +97,7 @@ def build(frames, oi, funding):
         result["range_position_pct"][f"{n}h"] = round(100*(window.close.iloc[-1]-lo)/(hi-lo), 2) if hi > lo else 50
     day = hourly.tail(24)
     result["vwap_deviation_24h_pct"] = round(100*(day.close.iloc[-1]*day.volume.sum()/day.amount.sum()-1), 4)
-    result["taker_buy_pct"] = {}
-    for name, n in (("15m", 3), ("1h", 12), ("4h", 48)):
-        bars = frames["5m"].tail(n)
-        result["taker_buy_pct"][name] = round(100*bars.buy.sum()/bars.volume.sum(), 2)
+    result["taker_buy_pct"] = taker_buy_pct(frames["15m"], bars_per_15m=1)
     result.update(oi_change_pct=oi, last_settled_funding_pct=round(funding.iloc[-1]*100, 6),
                   funding_percentile_7d=percentile(funding))
     return result
@@ -115,13 +127,20 @@ class MarketFeeds(Feeds):
             raise ValueError(f"invalid {key} Binance bar")
         return frame
 
-    def context(self, end):
+    def with_5m(self, snapshot):
+        """Add the original 4H and replay features without changing the 1H snapshot."""
+        frame = self.bars("5m", snapshot["bars_end_utc"], 200)
+        rows, history, _ = candle_features(frame, COUNTS["5m"])
+        return dict(snapshot, bars_oldest_first={"5m": rows, **snapshot["bars_oldest_first"]},
+                    indicators={"5m": history, **snapshot["indicators"]},
+                    taker_buy_pct=taker_buy_pct(frame, bars_per_15m=3))
+
+    def context(self, end, *, include_5m=True):
         # Aggregate 4h backwards from the Predict.fun opening boundary.
         hourly = pd.concat([self.bars("1h", end-720*3600, 720), self.bars("1h", end, 720)])
         four = hourly.groupby(pd.RangeIndex(len(hourly)) // 4).agg(
             dict(open="first", high="max", low="min", close="last", volume="sum"))
-        frames = {"5m": self.bars("5m", end, 200), "15m": self.bars("15m", end, 200),
-                  "1h": hourly, "4h": four}
+        frames = {"15m": self.bars("15m", end, 200), "1h": hourly, "4h": four}
         rows = self.futures("/futures/data/openInterestHist", period="5m", endTime=end*1000, limit=55)
         history = {int(r["timestamp"]): float(r["sumOpenInterest"]) for r in rows}
         latest = max(t for t in history if t <= end*1000)
@@ -135,5 +154,6 @@ class MarketFeeds(Feeds):
         if not rates:
             raise ValueError("missing funding history")
         funding = pd.Series(rates).sort_index()
-        return dict(build(frames, oi, funding), oi_asof_ms=latest,
-                    funding_asof_ms=max(rates), bars_end_utc=end)
+        snapshot = dict(build(frames, oi, funding), oi_asof_ms=latest,
+                        funding_asof_ms=max(rates), bars_end_utc=end)
+        return self.with_5m(snapshot) if include_5m else snapshot

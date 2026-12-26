@@ -3,11 +3,12 @@ from datetime import datetime, timezone
 import math
 
 from nas import llm_predict_fun as pf
-from nas.llm_context import COUNTS, FIELDS, OFFSETS, latest_cross, rising_lows
+from nas.llm_context import COUNTS, FIELDS, OFFSETS, SHARED_COUNTS, latest_cross, rising_lows
 from nas.llm_response import MAX_REASON_CHARS
 from nas.llm_store import encode
 
-VERSION = "btc-v4.2"
+VERSIONS = {pf.HOUR: "btc-v4.4-1h", pf.PERIOD: "btc-v4.2"}
+HOURLY_BACKGROUND_BARS = 12
 OBJECTIVE = "你只判断本场 BTC 合约结束时相对于本场开盘的方向。"
 INSTRUCTIONS = f"""
 UP 表示涨或持平，DOWN 表示跌。先判断方向倾向 bias，再独立判断是否值得给出方向信号 decision。
@@ -53,7 +54,8 @@ def validated_task(market, snapshot, duration):
         raise ValueError("funding not aligned")
     if snapshot["indicator_offsets"] != list(OFFSETS):
         raise ValueError("invalid indicator order")
-    for key, count in COUNTS.items():
+    counts = SHARED_COUNTS if market["strategy"] == pf.HOUR else COUNTS
+    for key, count in counts.items():
         rows = snapshot["bars_oldest_first"][key]
         if len(rows) != count or any(len(row) != 5 for row in rows):
             raise ValueError(f"unexpected OHLCV shape: {key}")
@@ -98,6 +100,15 @@ def messages_for(market, snapshot):
             or market["resolution_source"] != pf.SOURCES[period] or not str(market["market_id"]).isdigit()):
         raise ValueError("Predict.fun task mismatch")
     task.update(slug=slug, platform="Predict.fun", market_id=market["market_id"])
+    if period == pf.HOUR:
+        # Limit the visible history without shortening indicator warm-up or changing 4H.
+        snapshot = snapshot.copy()
+        for field in ("bars_oldest_first", "indicators"):
+            snapshot[field] = {key: snapshot[field][key] for key in SHARED_COUNTS}
+        background = snapshot["bars_oldest_first"]["4h"][-HOURLY_BACKGROUND_BARS:]
+        snapshot["bars_oldest_first"]["4h"] = background
+        snapshot["indicators"]["4h"] = dict(snapshot["indicators"]["4h"],
+                                             consecutive_higher_lows=rising_lows(background))
     system = HOURLY_SYSTEM if period == pf.HOUR else PREDICT_SYSTEM
     return [{"role": "system", "content": system},
             {"role": "user", "content": encode(dict(task=task, context=snapshot))}]
