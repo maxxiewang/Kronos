@@ -107,3 +107,21 @@ def llm_input():
     if not content:
         return "", 404
     return app.response_class(content, mimetype="text/plain")
+
+
+@app.get("/elon")
+def elon_page():
+    return render_template("elon.html")
+
+
+@app.get("/elon/snapshot")
+def elon_snapshot():
+    from nas.elon import snapshot
+    from requests import RequestException
+
+    try:
+        data = snapshot(request.args.get("market"))
+    except (RequestException, ValueError, KeyError, TypeError, IndexError):
+        app.logger.exception("Failed to load Elon market data")
+        return "实时数据暂不可用", 503
+    return render_template("elon_snapshot.html", data=data), 200, {"Cache-Control": "no-store"}

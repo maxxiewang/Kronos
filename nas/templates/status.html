@@ -184,12 +184,15 @@ dialog::backdrop{background:#060c16aa}
 @media(max-width:480px){.systems{gap:16px}.brand{font-size:16px;gap:5px;margin:0}.brand img{width:26px;height:26px}}
 .systems a{font-weight:600;text-decoration:none;color:var(--muted);padding:8px 2px 12px;border-bottom:2px solid transparent}
 .systems a[aria-current],.systems a:hover{color:var(--accent);border-color:currentColor}
+.systems{flex-wrap:wrap;row-gap:4px;align-items:center}
+@media(max-width:480px){.systems{column-gap:10px;font-size:13px}}
 </style></head>
 <body><main>
 <nav class="systems" aria-label="预测系统">
   <strong class="brand"><img src="{{ url_for('static', filename='guanchao.svg') }}" alt="">观潮</strong>
   <a href="{{ url_for('llm_page') }}" {% if request.endpoint == 'llm_page' %}aria-current="page"{% endif %}>LLM 预测</a>
   <a href="{{ url_for('page') }}" {% if request.endpoint == 'page' %}aria-current="page"{% endif %}>Kronos</a>
+  <a href="{{ url_for('elon_page') }}" {% if request.endpoint == 'elon_page' %}aria-current="page"{% endif %}>马斯克发帖</a>
 {% block nav_actions %}{% endblock %}
 </nav>
 {% block content %}

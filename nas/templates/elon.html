@@ -1,0 +1,86 @@
+{% extends "status.html" %}
+{% block title %}马斯克发帖预测{% endblock %}
+{% block nav_actions %}
+<button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题" style="margin-left:auto"><span class="theme-icon" aria-hidden="true"></span><span class="theme-label"></span></button>
+{% endblock %}
+{% block content %}
+<style>
+main{max-width:1320px;font-variant-numeric:tabular-nums}
+.elon-tools,.market-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.market-links{margin:18px 0}
+.market-links a{color:var(--muted);text-decoration:none;padding:11px 14px;border:1px solid var(--border);border-radius:9px;background:var(--surface)}
+.market-links a[aria-current],.market-links a:hover{color:var(--accent);border-color:currentColor;background:color-mix(in srgb,var(--accent) 8%,var(--surface))}
+.elon-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.elon-metrics b{display:block;font-size:26px;margin-top:6px}
+.elon-metrics small{font-size:13px}
+.elon-section{margin-top:16px}
+.elon-section h2{margin:0}
+.elon-section header{margin-bottom:12px}
+.elon-section td,.elon-section th{text-align:right;padding:11px 8px}
+.elon-section td:first-child,.elon-section th:first-child{text-align:left}
+.elon-section tr:last-child td{border:0}
+.elon-section tr.current{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.elon-section summary{cursor:pointer;font-size:15px;font-weight:600}
+.elon-section p{line-height:1.65;margin:10px 0}
+.elon-section a{color:var(--accent)}
+.prob-bar{display:inline-block;width:52%;max-width:220px;margin-right:10px;background:var(--border);border-radius:4px;overflow:hidden;vertical-align:middle}
+.prob-bar i{display:block;background:var(--accent);height:7px;border-radius:4px}
+.elon-section .prob{width:29%}
+.elon-section .prob span{display:inline-block;min-width:60px}
+#notice{margin-top:16px}
+#view[data-stale] .signal{visibility:hidden}
+@media(max-width:760px){
+.elon-metrics{grid-template-columns:repeat(2,1fr);gap:8px}
+.elon-metrics b{font-size:20px}
+.market-links{gap:6px;margin:12px 0}
+.market-links a{padding:12px 8px}
+.elon-section .prob{width:auto}
+.prob-bar{display:none}
+.elon-section th,.elon-section td{padding:11px 4px}
+.elon-section .prob span{min-width:0}
+#theme-toggle .theme-label{display:none}
+#theme-toggle{height:40px;justify-content:center;min-width:30px}
+.elon-section .signal{display:none}
+.elon-section td:first-child{font-weight:600}
+}
+@media(max-width:480px){.elon-section table{font-size:12px}.elon-section th,.elon-section td{padding:10px 2px}}
+</style>
+<header><h1>马斯克发帖预测</h1>
+<div class="elon-tools"><span class="muted" id="updated"></span><button type="button" id="refresh">刷新</button></div></header>
+<div id="notice" role="status">正在读取发帖记录和订单簿…</div>
+<div id="view"></div>
+</main>
+<script>
+const view = document.getElementById("view");
+const notice = document.getElementById("notice");
+const refresh = document.getElementById("refresh");
+async function loadMarket() {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    refresh.textContent = "更新中…";
+    try {
+        const response = await fetch("{{ url_for('elon_snapshot') }}" + location.search, {signal: AbortSignal.timeout(28000)});
+        if (!response.ok) throw Error();
+        const expanded = view.querySelector("details[open]");
+        const focus = document.activeElement;
+        const html = await response.text();
+        view.innerHTML = html;
+        if (expanded && view.querySelector("details")) view.querySelector("details").open = true;
+        if (focus.tagName === "SUMMARY") view.querySelector("summary")?.focus({preventScroll:true});
+        const stamp = view.querySelector("[data-updated]")?.dataset.updated;
+        document.getElementById("updated").textContent = stamp ? stamp + " 更新 · 北京时间 · 每分钟刷新" : "";
+        notice.textContent = "";
+        delete view.dataset.stale;
+    } catch {
+        view.dataset.stale = "true";
+        notice.textContent = "更新失败，将在一分钟后重试。" + (view.textContent ? " 下方为上次快照。" : "");
+    } finally {
+        refresh.disabled = false;
+        refresh.textContent = "刷新";
+    }
+}
+refresh.addEventListener("click", loadMarket);
+loadMarket();
+setInterval(loadMarket, 60000);
+</script>
+{% endblock %}

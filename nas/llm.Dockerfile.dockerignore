@@ -1,4 +1,7 @@
 **
+!scripts/
+!scripts/elon_model.py
+!scripts/download_elon_post_markets.py
 !nas/
 !nas/*.py
 !nas/templates/

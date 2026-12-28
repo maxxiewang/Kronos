@@ -1,0 +1,53 @@
+{% if not data %}
+<p class="panel">当前没有计数中的两天盘或七天盘。</p>
+{% else %}
+<nav class="market-links" aria-label="切换计数期" data-updated="{{ data.updated }}">
+{% for item in data.windows %}
+<a href="{{ url_for('elon_page', market=item.slug) }}" {% if item.slug == data.window.slug %}aria-current="page"{% endif %}>{{ item.label }}</a>
+{% endfor %}
+</nav>
+<div class="elon-metrics">
+<div class="panel"><small>本期已发</small><b class="accent">{{ data.known }} 条</b></div>
+<div class="panel"><small>近 1 / 6 / 24 小时</small><b>{{ data.features | join(' / ') }} 条</b></div>
+<div class="panel"><small>距计数截止</small><b>{{ data.remaining // 3600 }} 小时 {{ data.remaining % 3600 // 60 }} 分</b></div>
+<div class="panel"><small>最可能落入的档位 · {{ '%.1f'|format(100*(1-data.peak.probability)) }}%</small><b>{{ data.peak.title }} 条</b></div>
+</div>
+<section class="panel elon-section">
+<header><h2>各档位概率与 No 卖价</h2><a href="https://polymarket.com/event/{{ data.window.slug }}" target="_blank" rel="noopener">查看 Polymarket 盘口 ↗</a></header>
+{% if not data.has_quotes %}<p class="bad">当前未获取到 No 卖价，价差暂不可用。</p>{% endif %}
+{% if data.remaining > 10800 %}
+<p class="muted">当前为提前预览。原策略只在截止前 3 小时内筛选，较长时段的预测未经该回测验证。</p>
+{% else %}
+<p class="accent">已进入最后 3 小时。符合初筛的档位有 {{ data.rows|selectattr('state','equalto','符合初筛')|map(attribute='title')|join('、') or '0 个' }}。</p>
+{% endif %}
+<div class="table"><table>
+<thead><tr><th>发帖数</th><th class="prob">模型 Yes</th><th>模型 No</th><th>No 卖一</th><th>净价差</th><th class="signal">状态</th></tr></thead>
+<tbody>
+{% for row in data.rows %}
+<tr {% if row.current %}class="current" aria-label="当前所在档位"{% endif %}>
+<td>{{ row.title }}</td>
+<td class="prob"><div class="prob-bar"><i style="width:{{ 100*(1-row.probability) }}%"></i></div><span>{{ '%.2f%%'|format(100*(1-row.probability)) }}</span></td>
+<td>{{ '%.2f%%'|format(100*row.probability) }}</td>
+<td>{{ '%.2f¢'|format(100*row.ask) if row.ask is not none else '—' }}</td>
+<td class="{{ 'positive' if row.edge is not none and row.edge >= 0.02 else 'muted' }}">{{ '%+.2f¢'|format(100*row.edge) if row.edge is not none else '—' }}</td>
+<td class="signal {{ 'accent' if row.state == '符合初筛' else 'muted' }}">{{ row.state }}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+<p class="muted">净价差按模型 No 估值减去卖一、1¢ 滑点及预估手续费计算。初筛只看尚未到达的更高档位，要求 No 概率 ≥ 90%，卖一 ≥ 80¢ 且低于 98¢，净价差 ≥ 2¢。页面仅展示报价，未核验成交深度。</p>
+</section>
+<details class="panel elon-section">
+<summary>查看 30 个相似时段与预测依据</summary>
+<p class="muted">从过去 60 天同一时刻中选取已走完剩余时长的样本，按近 1、6、24 小时发帖节奏排序。用本期已发 {{ data.known }} 条加上样本新增量，统计落入各档的次数。每档 Yes 概率按（命中次数 + 0.5）÷ 31 计算，各档独立平滑。</p>
+<div class="table"><table>
+<thead><tr><th>北京时间</th><th>近 1 / 6 / 24 小时</th><th>新增</th><th>推算总数</th></tr></thead>
+<tbody>{% for at, h1, h6, h24, extra, total in data.samples %}
+<tr><td>{{ at }}</td><td>{{ h1 }} / {{ h6 }} / {{ h24 }}</td><td>+{{ extra }}</td><td>{{ total }}</td></tr>
+{% endfor %}</tbody></table></div>
+</details>
+<section class="panel elon-section">
+<header><h2>历史回测 · 15 分钟 / 2¢</h2><span class="muted">2026/03/23 – 12/26 UTC</span></header>
+<p>187 期中模拟成交 52 笔，50 胜 2 负，累计投入收益率 +5.88%。两天盘 28 胜 2 负，七天盘 22 胜 0 负。</p>
+<small>回测以历史成交估算买入成本，并用随后 5 分钟的 $10 成交额确认。胜负仅统计入选交易。发帖数据来自 <a href="https://xtracker.polymarket.com/user/elonmusk">XTracker</a>。</small>
+</section>
+{% endif %}
