@@ -8,6 +8,9 @@
 main{max-width:1320px;font-variant-numeric:tabular-nums}
 .elon-tools,.market-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .market-links{margin:18px 0}
+.market-links small{display:block;margin-top:4px;font-weight:400}
+.elon-clock{display:flex;gap:4px 16px;flex-wrap:wrap}
+#updated{display:block;margin-top:5px}
 .market-links a{color:var(--muted);text-decoration:none;padding:11px 14px;border:1px solid var(--border);border-radius:9px;background:var(--surface)}
 .market-links a[aria-current],.market-links a:hover{color:var(--accent);border-color:currentColor;background:color-mix(in srgb,var(--accent) 8%,var(--surface))}
 .elon-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
@@ -45,8 +48,11 @@ main{max-width:1320px;font-variant-numeric:tabular-nums}
 }
 @media(max-width:480px){.elon-section table{font-size:12px}.elon-section th,.elon-section td{padding:10px 2px}}
 </style>
-<header><h1>马斯克发帖预测</h1>
-<div class="elon-tools"><span class="muted" id="updated"></span><button type="button" id="refresh">刷新</button></div></header>
+<header><h1>Musk Tweets</h1>
+<div class="elon-tools"><div>
+<div class="elon-clock"><span id="beijing"></span><strong class="accent" id="eastern"></strong></div>
+<small id="updated"></small>
+</div><button type="button" id="refresh">刷新</button></div></header>
 <div id="notice" role="status">正在读取发帖记录和订单簿…</div>
 <div id="view"></div>
 </main>
@@ -54,6 +60,16 @@ main{max-width:1320px;font-variant-numeric:tabular-nums}
 const view = document.getElementById("view");
 const notice = document.getElementById("notice");
 const refresh = document.getElementById("refresh");
+const dateOptions = {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"};
+const beijingTime = new Intl.DateTimeFormat("en-US", {...dateOptions, timeZone:"Asia/Shanghai"});
+const easternTime = new Intl.DateTimeFormat("en-US", {...dateOptions, timeZone:"America/New_York", timeZoneName:"short"});
+function updateClocks() {
+    const now = new Date();
+    document.getElementById("beijing").textContent = "北京 " + beijingTime.format(now).replace(",", "");
+    document.getElementById("eastern").textContent = "美东 " + easternTime.format(now).replace(",", "");
+}
+updateClocks();
+setInterval(updateClocks, 1000);
 async function loadMarket() {
     if (refresh.disabled) return;
     refresh.disabled = true;
@@ -65,10 +81,13 @@ async function loadMarket() {
         const focus = document.activeElement;
         const html = await response.text();
         view.innerHTML = html;
+        for (const label of view.querySelectorAll("[data-end]")) {
+            label.textContent = "美东 " + easternTime.format(Number(label.dataset.end) * 1000).replace(",", "");
+        }
         if (expanded && view.querySelector("details")) view.querySelector("details").open = true;
         if (focus.tagName === "SUMMARY") view.querySelector("summary")?.focus({preventScroll:true});
         const stamp = view.querySelector("[data-updated]")?.dataset.updated;
-        document.getElementById("updated").textContent = stamp ? stamp + " 更新 · 北京时间 · 每分钟刷新" : "";
+        document.getElementById("updated").textContent = stamp ? "数据更新于北京 " + stamp + " · 每分钟刷新" : "";
         notice.textContent = "";
         delete view.dataset.stale;
     } catch {

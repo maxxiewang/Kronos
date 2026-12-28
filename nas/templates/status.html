@@ -192,7 +192,7 @@ dialog::backdrop{background:#060c16aa}
   <strong class="brand"><img src="{{ url_for('static', filename='guanchao.svg') }}" alt="">观潮</strong>
   <a href="{{ url_for('llm_page') }}" {% if request.endpoint == 'llm_page' %}aria-current="page"{% endif %}>LLM 预测</a>
   <a href="{{ url_for('page') }}" {% if request.endpoint == 'page' %}aria-current="page"{% endif %}>Kronos</a>
-  <a href="{{ url_for('elon_page') }}" {% if request.endpoint == 'elon_page' %}aria-current="page"{% endif %}>马斯克发帖</a>
+  <a href="{{ url_for('elon_page') }}" {% if request.endpoint == 'elon_page' %}aria-current="page"{% endif %}>Musk Tweets</a>
 {% block nav_actions %}{% endblock %}
 </nav>
 {% block content %}

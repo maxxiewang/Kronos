@@ -3,7 +3,10 @@
 {% else %}
 <nav class="market-links" aria-label="切换计数期" data-updated="{{ data.updated }}">
 {% for item in data.windows %}
-<a href="{{ url_for('elon_page', market=item.slug) }}" {% if item.slug == data.window.slug %}aria-current="page"{% endif %}>{{ item.label }}</a>
+<a href="{{ url_for('elon_page', market=item.slug) }}" {% if item.slug == data.window.slug %}aria-current="page"{% endif %}>
+    {{ item.label }}（北京）
+    <small data-end="{{ item.end }}"></small>
+</a>
 {% endfor %}
 </nav>
 <div class="elon-metrics">
