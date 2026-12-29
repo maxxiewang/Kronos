@@ -116,12 +116,12 @@ def elon_page():
 
 @app.get("/elon/snapshot")
 def elon_snapshot():
-    from nas.elon import snapshot
-    from requests import RequestException
+    from nas.elon import local_time
+    from nas.elon_paper import dashboard
 
     try:
-        data = snapshot(request.args.get("market"))
-    except (RequestException, ValueError, KeyError, TypeError, IndexError):
-        app.logger.exception("Failed to load Elon market data")
-        return "实时数据暂不可用", 503
-    return render_template("elon_snapshot.html", data=data), 200, {"Cache-Control": "no-store"}
+        state = dashboard(request.args.get("market"), int(time.time()))
+    except sqlite3.Error:
+        app.logger.exception("Failed to read Musk Tweets monitor")
+        return "监控数据库暂不可用", 503
+    return render_template("elon_snapshot.html", **state, local_time=local_time), 200, {"Cache-Control": "no-store"}

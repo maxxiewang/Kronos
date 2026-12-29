@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+from threading import Thread
 from pathlib import Path
 
 from nas.feeds import Feeds,epoch
@@ -212,6 +213,8 @@ def main():
     except Exception as error:
         store.status("worker",{"phase":"model_error","updated":int(time.time()),"strategies":list(STRATEGIES),"error":str(error)})
         raise
+    from nas.elon_worker import run as monitor_posts
+    Thread(target=monitor_posts, name="elon-paper", daemon=True).start()
     worker=Worker(store,Feeds(),models,seeds)
     while True:
         worker.tick()

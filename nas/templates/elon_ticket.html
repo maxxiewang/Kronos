@@ -1,0 +1,30 @@
+{% set row = current.row if current else data.candidate %}
+<section class="panel elon-section paper">
+<header><h2>{{ '自动模拟持仓' if current else '候选档位测算' }} · $10</h2>
+<span class="muted">{{ '北京 ' ~ current.updated ~ ' 模拟买入' if current else '按当前卖盘测算' }}</span></header>
+{% if row %}
+{% set q = row.quote %}
+{% set known = current.known if current else data.known %}
+{% set remaining = current.window.end - current.timestamp if current else data.remaining %}
+<div class="ticket">
+<div><small>买入档位</small><b class="accent">{{ row.title }} No</b></div>
+<div><small>模型 No</small><b>{{ '%.2f%%'|format(row.probability*100) }}</b></div>
+<div><small>净价差（按限价）</small><b>{{ '%+.2f¢'|format(row.edge*100) }}</b></div>
+<div><small>含费成本 / 份</small><b>{{ '%.3f¢'|format(q.cost*100) }}</b></div>
+<div><small>模拟份数</small><b>{{ '%.3f'|format(q.shares) }}</b></div>
+<div><small>No 赢 / 输</small><b><span class="positive">+${{ '%.3f'|format(q.win) }}</span> / <span class="negative">−${{ '%.2f'|format(q.spent) }}</span></b></div>
+</div>
+<p><strong>原策略{{ '跳过' if remaining > 10800 or row.edge < 0.02 or not q.full else '通过初筛' }}</strong>
+{% if remaining > 10800 %} · 距截止超过 3 小时{% endif %}{% if row.edge < 0.02 %} · 净价差低于 2¢{% endif %}{% if not q.full %} · 深度或最低份数不满足要求{% endif %}</p>
+<p>当时已发 {{ known }} 条，再发 {{ row.low-known }} 条就进入该档。最终条数落在 {{ row.title }} 以内（含边界）则 No 输，低于或超过该档则赢。</p>
+<p class="muted">30 个相似时段中，{{ row.outside }} 个推算总数落在档外。模型 No =（{{ row.outside }} + 0.5）÷ 31。按卖一加 1¢ 设限，按实际可见卖价逐档模拟买入。</p>
+<details id="execution"><summary>查看模拟成交明细</summary>
+<p>卖一 {{ '%.2f¢'|format(q.ask*100) }} · 限价 {{ '%.2f¢'|format(q.limit*100) }} · 限价内可买 ${{ '%.2f'|format(q.depth) }} · 最小 {{ q.minimum|int }} 份</p>
+<div class="table"><table><thead><tr><th>卖价</th><th>挂单份数</th><th>模拟买入</th><th>金额（未含费）</th></tr></thead>
+<tbody>{% for fill in q.fills %}<tr><td>{{ '%.2f¢'|format(fill.price*100) }}</td><td>{{ fill.available }}</td><td>{{ '%.4f'|format(fill.quantity) }}</td><td>${{ '%.4f'|format(fill.price*fill.quantity) }}</td></tr>{% endfor %}</tbody></table></div>
+<p>成交均价 {{ '%.3f¢'|format(q.average*100) }} · 预估手续费 ${{ '%.4f'|format(q.fees) }} · 合计 ${{ '%.2f'|format(q.spent) }}</p></details>
+{% else %}
+<p>暂时没有同时满足模型 No ≥ 90%、卖一在 80¢ 至 98¢（不含）之间的更高档位。</p>
+{% endif %}
+<p class="muted">后台仅在决策时点模拟下单，选择符合门槛且深度充足的最高净价差档位。每期最多一笔，持有至官方结算。</p>
+</section>

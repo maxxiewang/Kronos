@@ -237,14 +237,24 @@ def public_feeds():
 
 def main():
     logging.basicConfig(level=logging.INFO)
-    models = configured_models()
-    four = f" / 4H {VERSIONS[pf.PERIOD]}" if os.getenv("PREDICT_FUN_4H","1") == "1" else ""
-    logging.info("Predict.fun BTC 1H %s%s · depth=%s", VERSIONS[pf.HOUR], four,
-                 "enabled" if os.getenv("PREDICT_FUN_API_KEY","").strip() else "disabled")
-    db, feeds = open_store(), public_feeds()
+    enabled = os.getenv("LLM_PREDICTION_ENABLED", "0").strip() == "1"
+    models = configured_models() if enabled else []
+    db = open_store()
     with db:
         db.execute("""UPDATE predictions SET status='interrupted' WHERE status='pending'
                       AND slug LIKE 'predict.fun:%'""")
+    if not enabled:
+        logging.info("LLM 预测已关闭 · LLM_PREDICTION_ENABLED=0")
+        while True:
+            with db:
+                db.execute("INSERT OR REPLACE INTO heartbeat VALUES(1,?,?)",
+                           (int(time.time()), "LLM 预测已关闭"))
+            time.sleep(30)
+
+    four = f" / 4H {VERSIONS[pf.PERIOD]}" if os.getenv("PREDICT_FUN_4H","1") == "1" else ""
+    logging.info("Predict.fun BTC 1H %s%s · depth=%s", VERSIONS[pf.HOUR], four,
+                 "enabled" if os.getenv("PREDICT_FUN_API_KEY","").strip() else "disabled")
+    feeds = public_feeds()
     with ThreadPoolExecutor(max_workers=2 * MAX_MODELS) as pool:
         run_loop(db, feeds, models, pool)
 

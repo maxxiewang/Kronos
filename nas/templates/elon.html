@@ -24,6 +24,11 @@ main{max-width:1320px;font-variant-numeric:tabular-nums}
 .elon-section tr:last-child td{border:0}
 .elon-section tr.current{background:color-mix(in srgb,var(--accent) 8%,transparent)}
 .elon-section summary{cursor:pointer;font-size:15px;font-weight:600}
+.ticket{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:14px;padding:16px 0;border-block:1px solid var(--border)}
+.ticket b{display:block;margin-top:5px;font-size:17px}
+.paper p{line-height:1.6}
+.paper summary{color:var(--accent);padding-block:6px}
+@media(max-width:480px){.ticket{grid-template-columns:1fr 1fr}.ticket b{font-size:15px}}
 .elon-section p{line-height:1.65;margin:10px 0}
 .elon-section a{color:var(--accent)}
 .prob-bar{display:inline-block;width:52%;max-width:220px;margin-right:10px;background:var(--border);border-radius:4px;overflow:hidden;vertical-align:middle}
@@ -77,15 +82,18 @@ async function loadMarket() {
     try {
         const response = await fetch("{{ url_for('elon_snapshot') }}" + location.search, {signal: AbortSignal.timeout(28000)});
         if (!response.ok) throw Error();
-        const expanded = view.querySelector("details[open]");
+        const expanded = Array.from(view.querySelectorAll("details[open]"), element => element.id);
         const focus = document.activeElement;
         const html = await response.text();
         view.innerHTML = html;
         for (const label of view.querySelectorAll("[data-end]")) {
             label.textContent = "美东 " + easternTime.format(Number(label.dataset.end) * 1000).replace(",", "");
         }
-        if (expanded && view.querySelector("details")) view.querySelector("details").open = true;
-        if (focus.tagName === "SUMMARY") view.querySelector("summary")?.focus({preventScroll:true});
+        for (const id of expanded) {
+            const section = document.getElementById(id);
+            if (section) section.open = true;
+        }
+        if (focus.tagName === "SUMMARY") document.getElementById(focus.parentElement.id)?.querySelector("summary")?.focus({preventScroll:true});
         const stamp = view.querySelector("[data-updated]")?.dataset.updated;
         document.getElementById("updated").textContent = stamp ? "数据更新于北京 " + stamp + " · 每分钟刷新" : "";
         notice.textContent = "";

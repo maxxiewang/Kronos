@@ -1,21 +1,17 @@
 """Read-only XTracker and Polymarket snapshot for the dashboard."""
 import json
 import logging
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import requests
+from nas import elon_paper
 
 from scripts.download_elon_post_markets import GAMMA, TRACKER, timestamp
 from scripts.elon_model import DAY, Posts, bracket_range, probability_no
 
 BEIJING = timezone(timedelta(hours=8))
 BOOKS = "https://clob.polymarket.com/books"
-_lock = threading.Lock()
-_cache = {}
 _log = logging.getLogger(__name__)
 
 
@@ -78,11 +74,12 @@ def market_rows(window, known, totals, now):
         low, high = bracket_range(title)
         probability = probability_no(totals, low, high)
         book = books.get(token, {})
-        ask = min((float(level["price"]) for level in book.get("asks", [])), default=None)
+        rate = float((market.get("feeSchedule") or {}).get("rate", 0))
+        quote = elon_paper.quote(book, rate)
+        ask = quote["ask"] if quote else None
         edge = None
         if ask is not None:
-            limit = min(0.9999, ask + 0.01)
-            rate = float((market.get("feeSchedule") or {}).get("rate", 0))
+            limit = quote["limit"]
             edge = probability - limit - rate * limit * (1 - limit)
         if market["closed"]:
             state = "已关闭"
@@ -101,37 +98,22 @@ def market_rows(window, known, totals, now):
         else:
             state = "符合初筛"
         rows.append(dict(title=title, low=low, passed=known > high, probability=probability, ask=ask,
+                         quote=quote, outside=sum(not low <= n <= high for n in totals),
                          edge=edge, state=state, current=low <= known <= high))
     return sorted(rows, key=lambda row: (row["passed"], row["low"]))
 
 
-def snapshot(slug):
-    with _lock:
-        now = int(time.time())
-        if now >= _cache.get("expires", 0):
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                future = pool.submit(load_posts, now)
-                windows = active_windows(now)
-                posts = future.result()
-            _cache.update(expires=now + 60, windows=windows, posts=posts, tick=now, views={})
-        windows = [w for w in _cache["windows"] if w["end"] > now]
-        if not windows:
-            return None
-        window = next((w for w in windows if w["slug"] == slug), windows[0])
-        key = window["slug"]
-        if key not in _cache["views"]:
-            posts = _cache["posts"]
-            tick = _cache["tick"]
-            remaining = window["end"] - tick
-            known = posts.event_count(window["start"], tick)
-            samples = posts.samples(tick, remaining)
-            totals = [known + value for _, value in samples]
-            rows = market_rows(window, known, totals, tick)
-            _cache["views"][key] = dict(
-                window=window, updated=local_time(tick), known=known, remaining=remaining,
-                features=posts.features(tick), rows=rows,
-                samples=[(local_time(t), *posts.features(t), count, known + count) for t, count in samples],
-                peak=max(rows, key=lambda row: 1 - row["probability"]),
-                has_quotes=any(row["ask"] is not None for row in rows),
-            )
-        return dict(windows=windows, **_cache["views"][key])
+def forecast(window, posts, tick):
+    remaining = window["end"] - tick
+    known = posts.event_count(window["start"], tick)
+    samples = posts.samples(tick, remaining)
+    totals = [known + value for _, value in samples]
+    rows = market_rows(window, known, totals, tick)
+    return dict(
+        window=window, updated=local_time(tick), known=known, remaining=remaining,
+        features=posts.features(tick), rows=rows,
+        candidate=elon_paper.candidate(rows, known),
+        samples=[(local_time(t), *posts.features(t), count, known + count) for t, count in samples],
+        peak=max(rows, key=lambda row: 1 - row["probability"]),
+        has_quotes=any(row["ask"] is not None for row in rows),
+    )

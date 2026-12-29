@@ -5,7 +5,7 @@
 ## 从旧版升级
 
 - 先停止旧的 predict-executor，再同步升级 LLM Worker、Kronos Worker、Web 和 1H 执行器。使用合并部署时，更新已有服务使用的镜像并重新创建容器。使用单独的源码构建时，还需同步 nas/ 并重建 LLM 镜像。请移除旧版 predict-fix Python 文件覆盖挂载，保留数据、密钥和网络挂载。保留 outputs/llm、outputs/predict-live 和 state，不需要清库。
-- 服务启动后确认 LLM Worker 输出 `Predict.fun BTC 1H btc-v4.5-1h / 4H btc-v4.2`。两周期每天分别最多 24 和 6 场，三模型共最多 90 次请求。原 `PREDICT_FUN_4H=0` 仍会关闭新 4H 预测，默认启用。
+- 默认关闭 LLM 预测。启用后确认 LLM Worker 输出 `Predict.fun BTC 1H btc-v4.5-1h / 4H btc-v4.2`。两周期每天分别最多 24 和 6 场，三模型共最多 90 次请求。原 `PREDICT_FUN_4H=0` 仍会关闭新 4H 预测。
 - 公开场次、方向预测和官方结算无需行情密钥。盘口由各 Worker 自己读取 `PREDICT_FUN_API_KEY`。仅给执行器配置 predict.env 不会把密钥传给其他容器。要启用盘口模拟，给 llm-worker 使用的 llm.env 或独立部署的 nas/.env 单独配置行情密钥。若还需 Kronos 状态页盘口，可另给 kronos-worker 配置同名变量。无需把私钥或整个 predict.env 提供给预测服务。
 - 仅有 1H 实盘执行器。已启用实盘时，重启后将使用新产生的 Predict.fun 1H 共识。确认交易模式后再启动，详见 [执行器说明](predict-live.md)。4H 不会自动下实盘单。
 
@@ -29,6 +29,8 @@ docker compose -f nas/llm.compose.yaml up -d --build web
 新看板地址为 http://NAS_IP:3084/status 和 http://NAS_IP:3084/llm 。默认不启动预测，不请求模型。看板未提供登录验证，仅限受信任内网。若本机原服务需要代理，新 Worker 也要能独立访问对应网络，按实际情况在 nas/.env 设置 HTTP_PROXY、HTTPS_PROXY 和 NO_PROXY。新项目不会自动加入原 NAS 代理网络。
 
 ## 启用实时预测
+
+NAS 合并部署使用 `llm.env`，独立部署使用 `nas/.env`。只有显式设置 `LLM_PREDICTION_ENABLED=1` 才会开启。省略或设为 `0` 时，LLM Worker 只写入关闭状态心跳，暂停新预测和旧场次结算，历史记录可查。修改后重新创建 LLM Worker 容器。NAS 合并部署可运行 `docker compose up -d --no-deps --force-recreate llm-worker`。
 
 在 nas/.env 中分别配置各网关。只有模型列表和密钥均已填写的网关才启用。最多共 5 个模型，模型 ID 不得重复。程序自动追加 /chat/completions。不要将密钥提交到 Git。启动后会产生模型费用。保持一个 Worker 实例。
 

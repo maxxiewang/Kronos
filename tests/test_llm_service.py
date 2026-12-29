@@ -51,6 +51,35 @@ class Fixture(MarketFeeds):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_prediction_requires_explicit_opt_in(self):
+        from nas import llm_worker
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "worker.sqlite3"
+            db = open_store(path)
+            self.addCleanup(db.close)
+            for value in (None, "0", "invalid", "1"):
+                env = {"LLM_API_KEY": "dummy", "LLM_MODELS": "model",
+                       "LLM_BASE_URL": "https://example.invalid"}
+                if value is not None:
+                    env["LLM_PREDICTION_ENABLED"] = value
+                with self.subTest(value=value), patch.dict("os.environ", env, clear=True), \
+                        patch.object(llm_worker, "open_store", return_value=db), \
+                        patch.object(llm_worker, "public_feeds") as feeds, \
+                        patch.object(llm_worker, "run_loop") as loop, \
+                        patch("requests.sessions.Session.request") as request, \
+                        patch("nas.llm_worker.time.sleep", side_effect=StopIteration):
+                    if value == "1":
+                        llm_worker.main()
+                        loop.assert_called_once()
+                    else:
+                        with self.assertRaises(StopIteration):
+                            llm_worker.main()
+                        feeds.assert_not_called()
+                        loop.assert_not_called()
+                        self.assertEqual(dashboard(path)["phase"], "LLM 预测已关闭")
+                    request.assert_not_called()
+
     @patch.dict("os.environ", clear=True, LLM_BASE_URL="https://t.invalid/v1",
                 LLM_API_KEY="t-key", LLM_MODELS="deepseek/deepseek-flash,glm-5.3-flash",
                 DASHSCOPE_BASE_URL="https://a.invalid/compatible-mode/v1",

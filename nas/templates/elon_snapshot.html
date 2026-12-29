@@ -1,20 +1,35 @@
-{% if not data %}
-<p class="panel">当前没有计数中的两天盘或七天盘。</p>
-{% else %}
-<nav class="market-links" aria-label="切换计数期" data-updated="{{ data.updated }}">
-{% for item in data.windows %}
-<a href="{{ url_for('elon_page', market=item.slug) }}" {% if item.slug == data.window.slug %}aria-current="page"{% endif %}>
+<section class="panel elon-section">
+<header><h2>自动模拟 · <span class="{{ 'accent' if status == '监控中' else 'bad' }}">{{ status }}</span></h2>
+<small>{{ '后台最近运行于北京 ' ~ local_time(heartbeat) if heartbeat else '请确认 kronos-worker 已更新并启动' }}</small></header>
+<p>每分钟采集 · 截止前 3 小时至 15 分钟，每 15 分钟判断一次 · 每期 $10</p>
+{% if data %}
+{% if data.stale %}<p class="bad">该盘口数据已过期，下方保留上次快照。</p>{% endif %}
+<p>{% if current %}本期已模拟买入，等待结算{% elif next_check %}下次判断 · 北京 {{ local_time(next_check) }}{% else %}本期入场窗口已结束{% endif %}
+ · 已检查 {{ checks|length }} 次 · 未采集 {{ missed }} 个时点</p>
+{% if checks %}<details id="checks"><summary>最近判断 · {{ local_time(checks[0][0]) }} · {{ checks[0][1] }}</summary>
+{% for slot, reason in checks %}<p>{{ local_time(slot) }} · {{ reason }}</p>{% endfor %}</details>{% endif %}
+{% endif %}
+</section>
+{% if windows %}
+<nav class="market-links" aria-label="切换计数期" data-updated="{{ data.updated if data else '' }}">
+{% for item in windows %}
+<a href="{{ url_for('elon_page', market=item.slug) }}" {% if data and item.slug == data.window.slug %}aria-current="page"{% endif %}>
     {{ item.label }}（北京）
     <small data-end="{{ item.end }}"></small>
 </a>
 {% endfor %}
 </nav>
+{% endif %}
+{% if not data %}
+{% if heartbeat %}<p class="panel">{{ '等待本期快照' if windows else '当前没有可用的计数期' }}</p>{% endif %}
+{% else %}
 <div class="elon-metrics">
 <div class="panel"><small>本期已发</small><b class="accent">{{ data.known }} 条</b></div>
 <div class="panel"><small>近 1 / 6 / 24 小时</small><b>{{ data.features | join(' / ') }} 条</b></div>
 <div class="panel"><small>距计数截止</small><b>{{ data.remaining // 3600 }} 小时 {{ data.remaining % 3600 // 60 }} 分</b></div>
 <div class="panel"><small>最可能落入的档位 · {{ '%.1f'|format(100*(1-data.peak.probability)) }}%</small><b>{{ data.peak.title }} 条</b></div>
 </div>
+{% include "elon_ticket.html" %}
 <section class="panel elon-section">
 <header><h2>各档位概率与 No 卖价</h2><a href="https://polymarket.com/event/{{ data.window.slug }}" target="_blank" rel="noopener">查看 Polymarket 盘口 ↗</a></header>
 {% if not data.has_quotes %}<p class="bad">当前未获取到 No 卖价，价差暂不可用。</p>{% endif %}
@@ -37,9 +52,9 @@
 </tr>
 {% endfor %}
 </tbody></table></div>
-<p class="muted">净价差按模型 No 估值减去卖一、1¢ 滑点及预估手续费计算。初筛只看尚未到达的更高档位，要求 No 概率 ≥ 90%，卖一 ≥ 80¢ 且低于 98¢，净价差 ≥ 2¢。页面仅展示报价，未核验成交深度。</p>
+<p class="muted">净价差按模型 No 估值减去卖一、1¢ 滑点及预估手续费计算。初筛只看尚未到达的更高档位，要求 No 概率 ≥ 90%，卖一 ≥ 80¢ 且低于 98¢，净价差 ≥ 2¢。模拟单另行核验卖盘深度。</p>
 </section>
-<details class="panel elon-section">
+<details id="samples" class="panel elon-section">
 <summary>查看 30 个相似时段与预测依据</summary>
 <p class="muted">从过去 60 天同一时刻中选取已走完剩余时长的样本，按近 1、6、24 小时发帖节奏排序。用本期已发 {{ data.known }} 条加上样本新增量，统计落入各档的次数。每档 Yes 概率按（命中次数 + 0.5）÷ 31 计算，各档独立平滑。</p>
 <div class="table"><table>
@@ -53,4 +68,15 @@
 <p>187 期中模拟成交 52 笔，50 胜 2 负，累计投入收益率 +5.88%。两天盘 28 胜 2 负，七天盘 22 胜 0 负。</p>
 <small>回测以历史成交估算买入成本，并用随后 5 分钟的 $10 成交额确认。胜负仅统计入选交易。发帖数据来自 <a href="https://xtracker.polymarket.com/user/elonmusk">XTracker</a>。</small>
 </section>
+{% endif %}
+
+{% if orders %}
+<section class="panel elon-section"><header><h2>模拟订单记录</h2><small>按官方结果结算 · 北京时间</small></header>
+<div class="table"><table><thead><tr><th>模拟买入</th><th>计数期</th><th>档位</th><th>份数</th><th>净盈亏</th></tr></thead><tbody>
+{% for order in orders %}
+<tr><td>{{ order.updated }}</td><td><a href="https://polymarket.com/event/{{ order.window.slug }}" target="_blank" rel="noopener">{{ order.window.label }}</a></td>
+<td>{{ order.row.title }} No</td><td>{{ '%.3f'|format(order.row.quote.shares) }}</td>
+<td>{{ '待结算' if order.won is none else '%+.3f 美元'|format(order.row.quote.win if order.won else -order.row.quote.spent) }}</td></tr>
+{% endfor %}
+</tbody></table></div></section>
 {% endif %}
